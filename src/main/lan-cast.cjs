@@ -20,7 +20,8 @@ function instanceList(controller) {
   return controller.store.list().map(item => {
     const runtime = controller.runtimes.get(item.id), contents = runtime?.view?.webContents;
     const running = runtime?.status === 'running' && contents && !contents.isDestroyed();
-    return {id: item.id, name: item.name, status: runtime?.status || 'stopped', title: running ? contents.getTitle() : ''};
+    const node = item.network?.mode === 'direct' ? '本机 IP 直连' : String(item.network?.nodeName || '未选择节点');
+    return {id: item.id, name: item.name, status: runtime?.status || 'stopped', node, title: running ? contents.getTitle() : ''};
   });
 }
 
@@ -112,6 +113,8 @@ class LanCast {
   // Two things can keep a picture from ever starting, and both are dealt with here, within a few seconds at most.
   //   - A new tab starts on the local seed page and then goes to its address. That step replaces its main frame,
   //     and a picture asked for from the frame that goes away never starts.
+  //     (A page that is already on a web address and leaves for another one needs no such care: the picture starts
+  //     on the page that is still shown and follows it. Measured on 2026-12-02 with answers after 0.1 to 0.7 s.)
   //   - A tab opened while its instance is not on screen has never been given its size by the system, so there is
   //     nothing to take a picture of. It is shown once for a moment and hidden again; after that it draws like any
   //     other tab that is not on screen. While shown it is parked at the right edge of the window with a single
@@ -257,6 +260,34 @@ class LanCast {
     if (action === 'go') { await this.controller.navigate(cast.instanceId, url); return; }
     if (!['back', 'forward', 'reload'].includes(action)) throw Error('不认识的操作');
     await this.controller.action(cast.instanceId, action);
+  }
+  // For the phone's own pages: the tabs of an instance and the web pages its current tab has been on lately.
+  tabs(instanceId) {
+    const item = this.controller.store.list().find(row => row.id === instanceId);
+    if (!item) return null;
+    const web = url => /^https?:/i.test(String(url || '')) ? String(url) : '';
+    const {tabs} = require('./browser-tabs.cjs').snapshot(item, this.controller.runtimes.get(instanceId));
+    const recent = [], contents = this.contentsOf(instanceId);
+    try {
+      for (const entry of [...(contents?.navigationHistory.getAllEntries() || [])].reverse()) {
+        if (web(entry.url) && !recent.some(row => row.url === entry.url)) recent.push({url: entry.url, title: String(entry.title || '').slice(0, 120)});
+        if (recent.length >= 8) break;
+      }
+    } catch {}
+    return {tabs: tabs.slice(0, 100).map(tab => ({id: tab.id, title: String(tab.title || '').slice(0, 120), url: web(tab.url), active: !!tab.active, loading: !!tab.loading})), recent};
+  }
+  // Tabs are switched, closed and opened through the application's own entries, as from its tab strip.
+  async tab(instanceId, action, {tabId = '', url = ''} = {}) {
+    if (!this.contentsOf(instanceId)) throw Error('请先启动实例');
+    if (action === 'new') await this.controller.newTab(instanceId, url ? {url, active: true} : {active: true});
+    else if (action === 'activate') await this.controller.activateTab(instanceId, tabId);
+    else if (action === 'close') await this.controller.closeTab(instanceId, tabId);
+    else throw Error('不认识的操作');
+  }
+  // Starts going to an address in the instance's current tab; the phone watches the page arrive.
+  async open(instanceId, url) {
+    if (!this.contentsOf(instanceId)) throw Error('请先启动实例');
+    this.controller.navigate(instanceId, url).catch(() => {});
   }
   // What the phone shows around the picture: where the page is and whether it can go back or forward.
   page(viewerId) {

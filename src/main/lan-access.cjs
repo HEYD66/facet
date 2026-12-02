@@ -5,8 +5,9 @@
 // 入口的规矩：
 //   - 默认关闭；关闭时不监听任何端口。
 //   - 只接受私有网段（家里的局域网）和本机的来访地址，Host 也必须是 IP 字面量，域名一律拒绝。
-//   - 每个请求都要带访问密钥：地址里的 k 参数只用一次，换成 HttpOnly Cookie；没有密钥的设备进不来。
-//   - 这里只提供页面、实例名单和信令转发，不提供本地控制 API 的任何能力。
+//   - 每个请求都要带访问密钥：在地址里（k 参数），或在上次访问存下的 HttpOnly Cookie 里；没有密钥的设备进不来。
+//   - 手机能做的事是一张固定的名单（见 docs/LAN-ACCESS.md）：看画面、在画面里操作、让正在运行的实例打开地址和
+//     管标签页、保存常用站点。不能启动或停止实例，不提供本地控制 API 的任何能力。
 const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
@@ -35,13 +36,49 @@ const HEADERS = {
 
 const randomKey = () => crypto.randomBytes(18).toString('base64url');
 const validPort = value => { const port = Number(value); return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null; };
+// The shortcuts on the phone's home page until the user edits them.
+const DEFAULT_SITES = [
+  {name: 'YouTube', url: 'https://www.youtube.com/'},
+  {name: 'Google 新闻', url: 'https://news.google.com/'},
+  {name: 'BBC 中文', url: 'https://www.bbc.com/zhongwen/simp'},
+  {name: 'Hacker News', url: 'https://news.ycombinator.com/'},
+  {name: 'Reuters', url: 'https://www.reuters.com/'},
+  {name: '维基百科', url: 'https://zh.wikipedia.org/'},
+  {name: '联合早报', url: 'https://www.zaobao.com.sg/'},
+  {name: 'GitHub', url: 'https://github.com/'}
+];
+const MAX_SITES = 40;
+// How long a picture waits for a tab the same phone has just asked to open or switch to.
+const PENDING_WAIT_MS = 5000;
+// A web address the phone may ask an instance to open: http or https, no user name or password.
+function webURL(value) {
+  let text = String(value ?? '').trim();
+  if (!text || text.length > 2048) return '';
+  if (!/^[a-z][a-z\d+.-]*:/i.test(text)) text = 'https://' + text;
+  try {
+    const url = new URL(text);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+// Shortcuts as the phone sent them or as they were saved: only complete entries are kept; null when it is not a list.
+function cleanSites(value) {
+  if (!Array.isArray(value)) return null;
+  const sites = [];
+  for (const item of value) {
+    const name = String(item?.name ?? '').trim().slice(0, 24), url = webURL(item?.url);
+    if (name && url && !sites.some(site => site.url === url)) sites.push({name, url});
+    if (sites.length >= MAX_SITES) break;
+  }
+  return sites;
+}
 function normalizeSettings(value) {
   const input = value && typeof value === 'object' ? value : {};
   return {
     version: VERSION,
     enabled: input.enabled === true,
     port: validPort(input.port),
-    key: typeof input.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(input.key) ? input.key : randomKey()
+    key: typeof input.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(input.key) ? input.key : randomKey(),
+    sites: cleanSites(input.sites) || DEFAULT_SITES.map(site => ({...site}))
   };
 }
 function loadSettings(file) {
@@ -239,6 +276,52 @@ class LanAccess {
       this.log('手机访问已关闭');
     }
   }
+  // What the phone's own pages ask for: which instance they are about, its tabs, an address to open, the shortcuts.
+  // Only instances that are already running can be used: the phone cannot start or stop one.
+  // Something that cannot be done is answered with a note; the phone stays where it is.
+  async home(viewer, message) {
+    const note = error => viewer.push({type: 'note', text: String(error?.message || '没有做成').slice(0, 200)});
+    const second = Math.floor(Date.now() / 1000);
+    if (viewer.second !== second) { viewer.second = second; viewer.count = 0; }
+    if (++viewer.count > MAX_INPUTS_PER_SECOND) return;
+    try {
+      if (message.type === 'use') {
+        viewer.instance = typeof message.id === 'string' && this.list().some(row => row.id === message.id) ? message.id : null;
+        viewer.tabs = '';
+        this.pushTabs(viewer);
+      } else if (message.type === 'sites-save') {
+        const sites = cleanSites(message.sites);
+        if (!sites) throw Error('常用站点的内容不对');
+        this.settings = this.file ? saveSettings(this.file, {...this.settings, sites}) : normalizeSettings({...this.settings, sites});
+        for (const other of this.viewers.values()) other.push({type: 'sites', sites: this.settings.sites});
+      } else {
+        if (!viewer.instance) throw Error('请先在「我的」里选一个实例');
+        if (message.type === 'open') {
+          const url = webURL(message.url);
+          if (!url) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址');
+          await this.cast?.open?.(viewer.instance, url);
+        } else {
+          const action = String(message.action || '');
+          if (!['activate', 'close', 'new'].includes(action)) throw Error('不认识的操作');
+          const url = message.url === undefined ? '' : webURL(message.url);
+          if (message.url !== undefined && !url) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址');
+          await this.cast?.tab?.(viewer.instance, action, {tabId: typeof message.tabId === 'string' ? message.tabId.slice(0, 100) : '', url});
+        }
+        this.pushTabs(viewer);
+      }
+    } catch (error) { note(error); }
+  }
+  // Tells a phone the tabs of the instance its pages are about, when they have changed.
+  pushTabs(viewer) {
+    if (!viewer.instance || viewer.closed) return;
+    let info = null;
+    try { info = this.cast?.tabs?.(viewer.instance) || null; } catch {}
+    if (!info) return;
+    const text = JSON.stringify(info);
+    if (text === viewer.tabs) return;
+    viewer.tabs = text;
+    viewer.push({type: 'tabs', id: viewer.instance, ...info});
+  }
   // Tells a phone where the page it is watching is now, when that has changed.
   pushPage(viewer) {
     if (!viewer.watching || viewer.closed) return;
@@ -262,12 +345,12 @@ class LanAccess {
     this.timer = setTimeout(() => {
       this.timer = null;
       const instances = this.list();
-      for (const viewer of this.viewers.values()) { viewer.push({type: 'instances', instances}); this.pushPage(viewer); }
+      for (const viewer of this.viewers.values()) { viewer.push({type: 'instances', instances}); this.pushPage(viewer); this.pushTabs(viewer); }
     }, 300);
     this.timer.unref?.();
   }
   list() {
-    try { return (this.instances() || []).slice(0, 200).map(row => ({id: String(row.id), name: String(row.name || '').slice(0, 80), status: String(row.status || 'stopped'), title: String(row.title || '').slice(0, 120)})); }
+    try { return (this.instances() || []).slice(0, 200).map(row => ({id: String(row.id), name: String(row.name || '').slice(0, 80), status: String(row.status || 'stopped'), node: String(row.node || '').slice(0, 80), title: String(row.title || '').slice(0, 120)})); }
     catch { return []; }
   }
   // Who is asking, by what name, and with which key.
@@ -330,7 +413,7 @@ class LanAccess {
   }
   accept(ws, request) {
     const viewer = {
-      id: crypto.randomUUID(), watching: null, closed: false, page: '', second: 0, count: 0, view: null,
+      id: crypto.randomUUID(), watching: null, closed: false, page: '', second: 0, count: 0, view: null, instance: null, tabs: '', pending: null,
       remoteAddress: plainAddress(request.socket.remoteAddress), localAddress: plainAddress(request.socket.localAddress),
       push: message => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); },
       // What the casting page says goes to the phone; its hidden local name becomes this computer's address on the phone's network.
@@ -354,8 +437,10 @@ class LanAccess {
           if (!this.cast) throw Error('画面转发还没有准备好');
           leave();
           viewer.watching = message.id;
+          viewer.instance = message.id;
           viewer.view = cleanView(message.view);
           viewer.page = '';
+          if (viewer.pending) await Promise.race([viewer.pending, new Promise(resolve => setTimeout(resolve, PENDING_WAIT_MS))]);
           await this.cast.start(viewer, message.id);
           this.pushPage(viewer);
         } else if (message.type === 'signal' && viewer.watching && message.data && typeof message.data === 'object') {
@@ -375,12 +460,19 @@ class LanAccess {
           catch (error) { viewer.push({type: 'note', text: String(error?.message || '没有做成').slice(0, 200)}); }
           this.pushPage(viewer);
         } else if (message.type === 'leave') leave();
+        else if (['use', 'open', 'tab', 'sites-save'].includes(message.type)) {
+          // Remembered so that a picture asked for right after it starts on the tab this opens or switches to.
+          const work = this.home(viewer, message);
+          viewer.pending = work;
+          await work;
+          if (viewer.pending === work) viewer.pending = null;
+        }
       } catch (error) {
         viewer.watching = null;
         viewer.push({type: 'stopped', reason: String(error?.message || '无法打开这个实例').slice(0, 200)});
       }
     });
-    viewer.push({type: 'hello', instances: this.list()});
+    viewer.push({type: 'hello', instances: this.list(), sites: this.settings.sites});
   }
 }
-module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, cleanView, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND};
+module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, cleanView, cleanSites, webURL, DEFAULT_SITES, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND};

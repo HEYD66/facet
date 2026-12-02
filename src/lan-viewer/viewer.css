@@ -1,23 +1,77 @@
-/* 手机访问页面：实例名单、实时画面和操作用的按钮。只用系统字体，不加载任何外部资源。 */
+/* 手机访问页面。两部分：浅色的「千面手机版」页面（首页、标签页、AI、我的），和深色的画面页（实例页面的实时画面加操作按钮）。
+   只用系统字体，不加载任何外部资源。 */
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:#11161c;color:#e8edf2;font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
+:root{--bg:#fcf4f6;--card:#fff;--line:#f0e3e7;--field:#f0ecee;--text:#1f1a1c;--muted:#7a7175;--accent:#b0305c;--soft:#f8dfe6}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
 button,input{font:inherit;color:inherit}
+button{-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
-#home{max-width:640px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
-#home header{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
-#home h1{margin:0;font-size:22px}
-#status{margin:0;color:#9aa7b4;font-size:14px}
-#instances{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-#instances button{display:flex;align-items:center;gap:12px;width:100%;min-height:64px;padding:12px 14px;border:1px solid #2a343f;border-radius:12px;background:#1a222b;text-align:left}
-#instances button:active{background:#232e39}
-#instances button:disabled{opacity:.55}
-#instances .dot{flex:none;width:10px;height:10px;border-radius:50%;background:#5c6b7a}
-#instances .running .dot{background:#3ecf8e}
-#instances .text{min-width:0;flex:1}
-#instances b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#instances small{display:block;color:#9aa7b4;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#empty{margin:24px 4px;color:#9aa7b4}
-#stage{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+ul{list-style:none;margin:0;padding:0}
+h1{margin:0;font-size:32px;line-height:1.2}
+h2{margin:0;font-size:14px;font-weight:500;color:var(--muted)}
+
+/* ---- 千面手机版 ---- */
+#shell{min-height:100%;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+.view{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 16px 20px}
+.view>header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.top{display:flex;justify-content:flex-end;min-height:34px;margin-bottom:4px}
+#status{margin:0;color:var(--muted);font-size:13px;text-align:right}
+.heading{display:flex;align-items:center;justify-content:space-between;margin:24px 12px 10px}
+.link{padding:4px 2px;border:0;background:none;color:var(--accent);font-size:16px}
+.hint{margin:10px 12px;color:var(--muted);font-size:14px}
+.hint .link{font-size:14px;margin-left:6px}
+#current{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:6px 14px;border:0;border-radius:999px;background:var(--soft);color:var(--accent);font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#current::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:#b9adb1}
+#current.live::before{background:#4fb863}
+#find{position:relative}
+#find svg{position:absolute;left:16px;top:14px;width:22px;height:22px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;pointer-events:none}
+#find input,#adding input{width:100%;height:50px;padding:0 16px;border:1px solid transparent;border-radius:16px;background:var(--field);font-size:17px}
+#find input{padding-left:50px}
+#find input:focus,#adding input:focus{outline:none;border-color:var(--accent);background:#fff}
+.card{display:flex;align-items:center;gap:12px;width:100%;margin-top:16px;padding:14px 16px;border:1px solid #f3cdd8;border-radius:20px;background:linear-gradient(135deg,#fbe1e8,#fdeef2);text-align:left;box-shadow:0 2px 8px rgba(176,48,92,.08)}
+.card:active{filter:brightness(.97)}
+.card .text{flex:1;min-width:0}
+.card b{display:block;font-size:18px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card small{display:block;color:#6a4a55;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mark{flex:none;padding:3px 10px;border-radius:999px;background:var(--soft);color:var(--accent);font-size:12px;font-style:normal;font-weight:600}
+.card .mark{background:var(--accent);color:#fff;font-size:13px}
+#sites{display:grid;grid-template-columns:repeat(4,1fr);gap:16px 4px;padding:18px 8px;border-radius:20px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07)}
+#sites li{position:relative;min-width:0}
+#sites .site{display:grid;justify-items:center;gap:8px;width:100%;padding:0;border:0;background:none}
+#sites .tile{display:grid;place-items:center;width:58px;height:58px;border-radius:16px;color:#fff;font-size:22px;font-weight:700;font-style:normal;box-shadow:0 2px 6px rgba(120,60,80,.12)}
+#sites .label{max-width:100%;padding:0 2px;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sites .site:active .tile{filter:brightness(.92)}
+#sites .remove{position:absolute;top:-7px;right:calc(50% - 38px);width:26px;height:26px;padding:0;border:2px solid var(--card);border-radius:50%;background:#5d5458;color:#fff;font-size:12px;line-height:1}
+#sites .add .tile{background:#f4f1f2;color:var(--accent);font-weight:400;font-size:30px;box-shadow:none}
+.c0{background:#ee4f3e}.c1{background:#84cfc5}.c2{background:#ee7089}.c3{background:#76c1f4}.c4{background:#66c466}.c5{background:#f0a548}.c6{background:#9a86e8}.c7{background:#5aa9c9}
+#adding{display:grid;gap:8px;margin-top:10px;padding:12px;border-radius:20px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07)}
+#adding button{min-height:46px;border:0;border-radius:14px;background:var(--accent);color:#fff;font-weight:600}
+.blank{display:grid;gap:4px;justify-items:center;padding:26px 16px;border-radius:20px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);text-align:center}
+.blank b{font-size:16px}
+.blank span{color:var(--muted);font-size:13.5px}
+.rows{display:grid;gap:8px}
+.rows li{display:flex;align-items:stretch;gap:8px}
+.rows .item{flex:1;min-width:0;display:flex;align-items:center;gap:12px;min-height:62px;padding:10px 16px;border:1px solid transparent;border-radius:18px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);text-align:left}
+.rows button.item:active{background:#f9eef1}
+.rows div.item{color:var(--muted);box-shadow:none;background:#f6eff1}
+.rows .text{flex:1;min-width:0}
+.rows b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows small{display:block;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows .dot{flex:none;width:10px;height:10px;border-radius:50%;background:#c9bfc3}
+.rows .running .dot{background:#4fb863}
+.rows .side{flex:none;min-width:56px;padding:0 12px;border:0;border-radius:18px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);color:var(--muted);font-size:16px}
+.rows .current{border-color:var(--accent)}
+#layouts{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+#layouts button{min-height:46px;border:1px solid transparent;border-radius:14px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07)}
+#layouts button[aria-pressed="true"]{border-color:var(--accent);background:var(--soft);color:var(--accent);font-weight:600}
+#tabbar{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);padding:6px 8px calc(6px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:#fff}
+#tabbar button{display:grid;justify-items:center;gap:2px;padding:4px 0;border:0;background:none;color:var(--muted);font-size:11.5px}
+#tabbar svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#tabbar button[aria-current="page"]{color:var(--accent);font-weight:600}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(78px + env(safe-area-inset-bottom));margin:0;padding:11px 14px;border-radius:14px;background:rgba(40,28,33,.94);color:#fff;font-size:14px;text-align:center}
+
+/* ---- 画面页 ---- */
+#stage{position:fixed;inset:0;background:#000;color:#e8edf2;display:flex;flex-direction:column}
 /* 画面就是触摸面：手指在上面的点按和滑动传给电脑上的页面，所以浏览器自己的滚动、缩放手势在这里关掉。 */
 #screen{flex:1;min-height:0;position:relative;overflow:hidden;background:#000}
 #video{display:block;width:100%;height:100%;background:#000;object-fit:contain;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}

@@ -49,7 +49,7 @@ app.whenReady().then(async()=>{try{
  await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,2);const smaller=await fitted();assert(smaller[0]>=phoneSize[0]);
  await wait(async()=>JSON.stringify(await size())===JSON.stringify(smaller),'the page follows another text size');
  await tapUi('document.getElementById("layout").click()');await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,0);
- await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'the computer layout on request');await picture('picture at the computer size');await sleep(1200);
+ try{await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'the computer layout on request');}catch(error){throw Error(error.message+': page '+JSON.stringify(await size())+', computer '+JSON.stringify(desktop)+', phone '+JSON.stringify(await look('facetLan.state()'))+', cap '+JSON.stringify(c.runtimes.get(a.id).remoteViewport||null)+', casts '+cast.casts.size+'/'+cast.starting.size);}await picture('picture at the computer size');await sleep(1200);
  assert.equal(await remote('devicePixelRatio'),ratio,'the pixel ratio also stays while the picture is taken at the computer size');
  await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,1.5);await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'back to the standard size');await sleep(300);
  pass(`While the phone watches, the page is laid out for the phone screen (${desktop.join('x')} on the computer -> ${phoneSize.join('x')} for this phone; ${smaller.join('x')} with small text); the pixel ratio (${ratio}) and the screen size it reports do not change`);
@@ -121,7 +121,7 @@ app.whenReady().then(async()=>{try{
  pass('A tapped link is followed and the phone shows where the page is; back, forward, reload and an address typed on the phone work; local files and other non-web addresses are refused with the reason, and the phone stays on the picture');
 
  assert.equal(BrowserWindow.getFocusedWindow()?.id??null,phone.id,'the test itself focused the phone window for typing');assert.notEqual(focusedBefore,undefined);
- await tapUi('document.getElementById("back").click()');await wait(()=>look('!document.getElementById("home").hidden'),'back to the list');await wait(()=>cast.casts.size===0,'cast ended');
+ await tapUi('document.getElementById("back").click()');await wait(()=>look('!document.getElementById("shell").hidden&&document.getElementById("stage").hidden'),'back to the list');await wait(()=>cast.casts.size===0,'cast ended');
  await wait(async()=>!(await remote('document.hasFocus()')),'after the phone left, the page that is not shown no longer counts as the one in use');
  await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'after the phone left, the page is back at the size of the computer window');
  // 实例没显示在电脑上时手机再进来：页面照样按手机的大小排版，离开后再恢复。

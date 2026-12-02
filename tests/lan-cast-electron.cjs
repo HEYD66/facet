@@ -63,7 +63,7 @@ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'lan-access.json'),'utf8'
  const kept=await phone.webContents.session.cookies.get({});assert.deepEqual(kept.map(x=>[x.name,x.httpOnly,x.sameSite]),[['facet_lan',true,'lax']]);
  phone.webContents.reload();await sleep(300);await wait(listed,'reload with the cookie');
  await wait(()=>look('facetLan.state().connected&&document.querySelectorAll("#instances button").length===1'),'instance list on the phone');
- assert.deepEqual(await look('[...document.querySelectorAll("#instances button")].map(b=>[b.querySelector("b").textContent,b.querySelector("small").textContent])'),[[a.name,'first page']]);
+ assert.deepEqual(await look('[...document.querySelectorAll("#instances button")].map(b=>[b.querySelector("b").textContent,b.querySelector("small").textContent])'),[[a.name,'first page · 本机 IP 直连']]);
  assert.equal(access.uiSnapshot().viewers,1);
  pass('Without the key the phone is told why it cannot enter. Opened through a link from another site the page works, with cookies and without; with the cookie kept the key leaves the address bar. The list shows the running instance with its page title, not the stopped one');
 
@@ -96,11 +96,11 @@ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'lan-access.json'),'utf8'
  const tab=await flowing('new tab');
  pass(`Switching the instance to another tab moves the picture to that tab without the phone doing anything (${tab.frames} frames in 2 s)`);
 
- await tap('document.getElementById("back").click()');await wait(()=>look('!document.getElementById("home").hidden'),'back to the list');
+ await tap('document.getElementById("back").click()');await wait(()=>look('!document.getElementById("shell").hidden&&document.getElementById("stage").hidden'),'back to the list');
  await wait(()=>cast.casts.size===0&&cast.window===null,'cast ends when the phone leaves');
- await wait(()=>look('document.querySelector("#instances small").textContent==="another tab"'),'list shows the current page title');
+ await wait(()=>look('document.querySelector("#instances small").textContent==="another tab · 本机 IP 直连"'),'list shows the current page title');
  await tap('document.querySelector("#instances button").click()');await wait(async()=>(await state()).peer==='connected','picture again');await flowing('second visit');
- await c.stop(a.id);await wait(()=>look('!document.getElementById("home").hidden'),'phone returns to the list when the instance stops');
+ await c.stop(a.id);await wait(()=>look('!document.getElementById("shell").hidden&&document.getElementById("stage").hidden'),'phone returns to the list when the instance stops');
  assert.equal(await look('document.getElementById("status").textContent'),'这个实例已经停止');
  await wait(()=>look('document.querySelectorAll("#instances button").length===0&&!document.getElementById("empty").hidden'),'empty list');assert.equal(cast.casts.size,0);
  pass('Leaving ends the cast; coming back works; stopping the instance on the computer returns the phone to the list with the reason');

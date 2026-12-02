@@ -3,19 +3,76 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">
-<meta name="theme-color" content="#11161c">
+<meta name="theme-color" content="#fcf4f6">
 <title>千面 · 手机访问</title>
 <link rel="stylesheet" href="/viewer.css">
 </head>
 <body>
-<main id="home">
-  <header>
-    <h1>千面</h1>
-    <p id="status" role="status">正在连接电脑…</p>
-  </header>
-  <ul id="instances" aria-label="正在运行的实例"></ul>
-  <p id="empty" hidden>电脑上还没有正在运行的实例。在电脑上的千面里启动一个，这里会自动出现。</p>
-</main>
+<div id="shell">
+  <main id="home" class="view">
+    <div class="top"><button id="current" type="button" aria-label="当前使用的实例，点一下去选择"></button></div>
+    <header>
+      <h1>首页</h1>
+      <p id="status" role="status">正在连接电脑…</p>
+    </header>
+    <form id="find">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="query" type="text" inputmode="url" enterkeyhint="go" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="搜索或输入网址" aria-label="搜索或输入网址">
+    </form>
+    <p id="fresh" class="hint" hidden>下一个网址会在新标签页里打开。<button id="nofresh" type="button" class="link">取消</button></p>
+    <p id="empty" class="hint" hidden>电脑上还没有正在运行的实例。请先在电脑上的千面里启动一个，这里会自动出现。</p>
+    <button id="resume" type="button" class="card" hidden>
+      <span class="text"><small>正在浏览</small><b id="resumeTitle"></b><small id="resumeHost"></small></span>
+      <i class="mark">继续</i>
+    </button>
+    <section aria-labelledby="sitesTitle">
+      <div class="heading">
+        <h2 id="sitesTitle">常用站点</h2>
+        <button id="edit" type="button" class="link" aria-pressed="false">编辑</button>
+      </div>
+      <ul id="sites"></ul>
+      <form id="adding" hidden>
+        <input id="siteName" type="text" maxlength="24" autocomplete="off" placeholder="名称" aria-label="站点名称">
+        <input id="siteURL" type="text" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="网址，例如 example.com" aria-label="站点网址">
+        <button type="submit">添加</button>
+      </form>
+    </section>
+    <section aria-labelledby="recentTitle">
+      <div class="heading"><h2 id="recentTitle">最近打开</h2></div>
+      <ul id="recent" class="rows"></ul>
+      <div id="norecent" class="blank"><b>还没有打开过网页</b><span>在上面搜索或点常用站点，打开的网页会出现在这里</span></div>
+    </section>
+  </main>
+  <main id="tabs" class="view" hidden>
+    <header>
+      <h1>标签页</h1>
+      <button id="newtab" type="button" class="link">新标签页</button>
+    </header>
+    <ul id="tablist" class="rows"></ul>
+    <p id="notabs" class="hint">这里列出当前实例打开的标签页。</p>
+  </main>
+  <main id="ai" class="view" hidden>
+    <header><h1>AI</h1></header>
+    <p class="hint">千面的 AI 助手还没有接到手机上。做好以后会出现在这里。</p>
+  </main>
+  <main id="me" class="view" hidden>
+    <header><h1>我的</h1></header>
+    <div class="heading"><h2>实例</h2></div>
+    <ul id="instances" class="rows" aria-label="实例"></ul>
+    <p id="noinstances" class="hint" hidden>电脑上的千面里还没有实例。</p>
+    <p class="hint">点一个正在运行的实例，就用它来浏览并打开它的画面。没有运行的实例要先在电脑上启动。</p>
+    <div class="heading"><h2>页面排版</h2></div>
+    <div id="layouts" role="group" aria-label="页面排版"></div>
+    <p class="hint">手机在看的时候，实例的页面按手机屏幕的大小排版。「小字」的页面更宽，字小一些但更清楚；「电脑的排版」不改页面大小。</p>
+  </main>
+  <nav id="tabbar" aria-label="主要页面">
+    <button type="button" data-view="home" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg>首页</button>
+    <button type="button" data-view="tabs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="4" width="12" height="12" rx="2"/><path d="M16 16v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2"/></svg>标签页</button>
+    <button type="button" data-view="ai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4l1.8 4.7L17.5 10l-4.7 1.8L11 16.5l-1.8-4.7L4.5 10l4.7-1.3zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI</button>
+    <button type="button" data-view="me"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18.5c1.2-2.2 3.2-3.5 5.5-3.5s4.3 1.3 5.5 3.5"/></svg>我的</button>
+  </nav>
+  <p id="toast" role="status" hidden></p>
+</div>
 <section id="stage" hidden>
   <div id="screen">
     <video id="video" playsinline autoplay></video>
@@ -27,11 +84,11 @@
     <button type="submit">回车</button>
   </form>
   <form id="going" hidden>
-    <input id="url" type="text" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="网址" placeholder="输入网址，例如 youtube.com">
+    <input id="url" type="text" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="搜索或输入网址" placeholder="搜索或输入网址">
     <button type="submit">前往</button>
   </form>
   <div id="bar">
-    <button id="back" type="button">实例</button>
+    <button id="back" type="button">首页</button>
     <button id="prev" type="button" aria-label="后退" disabled>‹</button>
     <button id="next" type="button" aria-label="前进" disabled>›</button>
     <button id="reload" type="button" aria-label="刷新">⟳</button>

@@ -3,7 +3,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const {WebSocket} = require('ws');
-const {LanAccess, loadSettings, normalizeSettings, privateAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND} = require('../src/main/lan-access.cjs');
+const {LanAccess, loadSettings, normalizeSettings, privateAddress, lanAddresses, rewriteCandidate, cleanSites, webURL, DEFAULT_SITES, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND} = require('../src/main/lan-access.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function get(port, pathname, headers = {}, method = 'GET') {
@@ -41,7 +41,7 @@ function open(port, key, {origin, cookie, path: pathname = '/ws'} = {}) {
 }
 function setup(t, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'facet-lan-test-')), file = path.join(dir, 'lan-access.json');
-  const rows = [{id: 'a', name: '实例 1', status: 'running', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', title: ''}];
+  const rows = [{id: 'a', name: '实例 1', status: 'running', node: '日本 01', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', node: '本机 IP 直连', title: ''}];
   const calls = [];
   const cast = {
     viewers: new Map(),
@@ -52,7 +52,17 @@ function setup(t, extra = {}) {
     where: null,
     input(id, message) { calls.push(['input', message.kind]); return true; },
     async navigate(id, action, url) { calls.push(['nav', action, url]); if (action === 'go' && !/^https?:/.test(url)) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址'); },
-    page(id) { return this.viewers.has(id) ? this.where : null; }
+    page(id) { return this.viewers.has(id) ? this.where : null; },
+    // The phone's own pages: tabs of an instance and opening an address. slow: how long opening a tab takes.
+    slow: 0,
+    tabList: {tabs: [{id: 't1', title: 'YouTube', url: 'https://www.youtube.com/', active: true, loading: false}], recent: []},
+    tabs(id) { return id === 'a' ? this.tabList : null; },
+    async tab(id, action, detail) {
+      calls.push(['tab', id, action, detail.tabId, detail.url]);
+      if (this.slow) { await sleep(this.slow); calls.push(['tab done']); }
+      if (action === 'close' && detail.tabId === 'last') throw Error('至少保留一个标签页');
+    },
+    async open(id, url) { calls.push(['open', id, url]); }
   };
   const access = new LanAccess({file, settings: loadSettings(file), instances: () => rows, cast, host: '127.0.0.1', interfaces: () => ({'WLAN': [{address: '192.168.1.20', family: 'IPv4', internal: false}]}), ...extra});
   t.after(async () => { await access.stop(); fs.rmSync(dir, {recursive: true, force: true}); });
@@ -200,7 +210,7 @@ test('手机拿到实例名单，点开实例时由转发方接手，双方的�
   await assert.rejects(open(port, key, {origin: 'http://evil.example'}), error => error.status === 403);
 
   const phone = await open(port, key);
-  assert.deepEqual((await phone.next('hello')).instances, [{id: 'a', name: '实例 1', status: 'running', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', title: ''}]);
+  assert.deepEqual((await phone.next('hello')).instances, [{id: 'a', name: '实例 1', status: 'running', node: '日本 01', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', node: '本机 IP 直连', title: ''}]);
   assert.equal(access.uiSnapshot().viewers, 1);
   assert.deepEqual(counts, [1]);
   rows[1].status = 'running';
@@ -314,4 +324,85 @@ test('手机上的操作只在看着实例时转交，太密的丢弃；地址�
   phone.send({type: 'input', kind: 'tap', x: 0.5, y: 0.5});
   await sleep(60);
   assert.equal(calls.length, after, 'nothing is operated after leaving');
+});
+
+test('手机首页：常用站点存在电脑上并发给每部手机；选实例后拿到它的标签页；开地址、开关标签页只认合规的请求；手机不能启动实例', async t => {
+  const {access, file, calls, cast, rows} = setup(t);
+  await access.save({enabled: true});
+  const {port, key} = access.settings;
+  assert.deepEqual(access.settings.sites, DEFAULT_SITES);
+  const phone = await open(port, key), other = await open(port, key);
+  const hello = await phone.next('hello');
+  assert.deepEqual(hello.sites.map(site => site.name).slice(0, 2), ['YouTube', 'Google 新闻']);
+  await other.next('hello');
+
+  // Shortcuts: only complete web addresses are kept; every phone gets the new list; it survives a restart.
+  phone.send({type: 'sites-save', sites: [{name: ' 新闻 ', url: 'news.google.com'}, {name: '本地文件', url: 'file:///C:/a.txt'}, {name: '', url: 'https://x.example'}, {name: '重复', url: 'https://news.google.com/'}, {name: 'x'.repeat(60), url: 'http://a.example/p?q=1'}]});
+  const saved = [{name: '新闻', url: 'https://news.google.com/'}, {name: 'x'.repeat(24), url: 'http://a.example/p?q=1'}];
+  assert.deepEqual((await phone.next('sites')).sites, saved);
+  assert.deepEqual((await other.next('sites')).sites, saved);
+  assert.deepEqual(loadSettings(file).sites, saved);
+  assert.equal(loadSettings(file).key, key, 'the rest of the settings is untouched');
+  phone.send({type: 'sites-save', sites: 'everything'});
+  assert.deepEqual(await phone.next('note'), {type: 'note', text: '常用站点的内容不对'});
+
+  // Nothing about tabs before an instance is chosen.
+  phone.send({type: 'open', url: 'https://example.com/'});
+  assert.match((await phone.next('note')).text, /先在「我的」里选一个实例/);
+  phone.send({type: 'use', id: 'nope'});
+  phone.send({type: 'use', id: 'a'});
+  assert.deepEqual(await phone.next('tabs'), {type: 'tabs', id: 'a', ...cast.tabList});
+  // Changed tabs are sent after the application reports a change, the same list is not sent twice.
+  access.changed();
+  await sleep(400);
+  cast.tabList = {tabs: [...cast.tabList.tabs, {id: 't2', title: '', url: '', active: false, loading: true}], recent: [{url: 'https://www.youtube.com/', title: 'YouTube'}]};
+  access.changed();
+  assert.equal((await phone.next('tabs')).tabs.length, 2);
+  await assert.rejects(phone.next('tabs', 500), /no tabs message/);
+
+  phone.send({type: 'open', url: 'youtube.com/watch?v=1'});
+  phone.send({type: 'open', url: 'javascript:alert(1)'});
+  assert.match((await phone.next('note')).text, /HTTP\/HTTPS/);
+  phone.send({type: 'tab', action: 'new'});
+  phone.send({type: 'tab', action: 'new', url: 'file:///C:/a.txt'});
+  assert.match((await phone.next('note')).text, /HTTP\/HTTPS/);
+  phone.send({type: 'tab', action: 'activate', tabId: 't2'});
+  phone.send({type: 'tab', action: 'close', tabId: 'last'});
+  assert.deepEqual(await phone.next('note'), {type: 'note', text: '至少保留一个标签页'});
+  phone.send({type: 'tab', action: 'destroy', tabId: 't2'});
+  assert.match((await phone.next('note')).text, /不认识的操作/);
+  // Starting or stopping an instance is not something a phone can ask for.
+  for (const type of ['launch', 'start', 'stop']) phone.send({type, id: 'b'});
+  phone.send({type: 'tab', action: 'new', url: 'https://example.com/a'});
+  await sleep(300);
+  assert.deepEqual(calls, [
+    ['open', 'a', 'https://youtube.com/watch?v=1'],
+    ['tab', 'a', 'new', '', ''],
+    ['tab', 'a', 'activate', 't2', ''],
+    ['tab', 'a', 'close', 'last', ''],
+    ['tab', 'a', 'new', '', 'https://example.com/a']
+  ]);
+  assert.equal(rows.length, 2);
+
+  // The phone opens a tab and asks for the picture in one go: the picture starts when the tab is there.
+  calls.length = 0;
+  cast.slow = 250;
+  phone.send({type: 'tab', action: 'new', url: 'https://example.com/b'});
+  phone.send({type: 'watch', id: 'a'});
+  for (let i = 0; i < 60 && !calls.some(row => row[0] === 'start'); i++) await sleep(25);
+  assert.deepEqual(calls.map(row => row[0]), ['tab', 'tab done', 'start']);
+  phone.socket.close();
+  other.socket.close();
+});
+
+test('地址和常用站点的检查', () => {
+  assert.equal(webURL('youtube.com'), 'https://youtube.com/');
+  assert.equal(webURL(' http://a.example/x?y=1 '), 'http://a.example/x?y=1');
+  for (const bad of ['', '   ', 'file:///C:/x', 'javascript:alert(1)', 'chrome://settings', 'https://user:pw@a.example/', 'data:text/html,x', 'x'.repeat(3000), null, undefined]) assert.equal(webURL(bad), '', String(bad).slice(0, 30));
+  assert.equal(cleanSites('x'), null);
+  assert.deepEqual(cleanSites([]), [], 'an empty list is a list: the user removed every shortcut');
+  assert.equal(cleanSites(Array.from({length: 60}, (_, i) => ({name: 's' + i, url: 'https://s' + i + '.example/'}))).length, 40);
+  assert.deepEqual(normalizeSettings({sites: []}).sites, []);
+  assert.deepEqual(normalizeSettings({}).sites, DEFAULT_SITES);
+  assert.notEqual(normalizeSettings({}).sites[0], DEFAULT_SITES[0], 'defaults are copied, not shared');
 });

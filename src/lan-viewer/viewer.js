@@ -1,13 +1,21 @@
 'use strict';
 // 手机访问页面。和电脑上的千面保持一条 WebSocket：拿实例名单、交换建立连接用的信令、把手上的操作发过去；
 // 画面和声音通过 WebRTC 从电脑直接送过来。
+// 页面分两部分：
+//   - 「千面手机版」：首页（搜索或输入网址、常用站点、最近打开）、标签页、AI、我的（选实例、排版）。
+//     它们说的都是「当前实例」：电脑上正在运行的某一个实例，在「我的」里换。
+//   - 画面页：当前实例正在显示的页面的实时画面，加一排操作按钮。在首页打开一个地址就进到这里。
 // 排版：手机把自己屏幕的大小告诉电脑，实例的页面就按这个大小排版（像把浏览器窗口拉窄），所以字不会小得看不清。
 // 操作：在画面上点一下就是在页面上点一下；按住滑动是滚动页面；键盘按钮打开一个输入框，里面的字随打随输入到页面里。
 (() => {
   const $ = id => document.getElementById(id);
-  const home = $('home'), stage = $('stage'), video = $('video'), list = $('instances');
+  const shell = $('shell'), stage = $('stage'), video = $('video'), list = $('instances');
+  const VIEWS = ['home', 'tabs', 'ai', 'me'];
   let socket = null, peer = null, watching = null, instances = [], attempts = 0, described = false, queued = [], closedFor = '', connections = 0;
   let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0, sentView = '', viewTimer = 0;
+  // The instance the phone's own pages are about, the one the computer was last told, its tabs, the shortcuts.
+  let current = '', told = '', tabsInfo = null, sites = [], editing = false, toastTimer = 0, shown = 'home', fresh = false;
+  try { current = localStorage.getItem('facet-instance') || ''; } catch {}
   // How the page is laid out for this phone. The number is how many page pixels one point of the phone's screen
   // stands for: more of them means smaller but sharper text. 0 keeps the layout of the computer's window.
   const LAYOUTS = [[1.5, '手机排版'], [2, '手机排版 · 小字'], [1, '手机排版 · 大字'], [0, '电脑的排版']];
@@ -24,33 +32,157 @@
     .then(answer => { if (answer && answer.cookie) history.replaceState(null, '', '/'); })
     .catch(() => {});
 
-  const status = text => { $('status').textContent = text; };
+  // Only said when there is something to say: while all is well the line stays empty.
+  const status = text => { $('status').textContent = text === '已连接' ? '' : text; };
+  const toast = text => {
+    $('toast').textContent = text || '';
+    $('toast').hidden = !text;
+    clearTimeout(toastTimer);
+    if (text) toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3500);
+  };
+  const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+  const hostOf = url => { try { return new URL(url).host; } catch { return ''; } };
+  const running = () => instances.filter(item => item.status === 'running');
+  function show(name) {
+    shown = name;
+    for (const view of VIEWS) $(view).hidden = view !== name;
+    for (const button of $('tabbar').querySelectorAll('button')) {
+      if (button.dataset.view === name) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+    }
+    scrollTo(0, 0);
+  }
+  // The current instance is one that is running: the one chosen before if it still runs, otherwise the first.
+  // The computer is told whenever it changes, and again after the connection came back.
+  function pick(wanted) {
+    const live = running();
+    const next = live.some(item => item.id === wanted) ? wanted : live.some(item => item.id === current) ? current : live[0] ? live[0].id : '';
+    if (next !== current) { current = next; tabsInfo = null; try { localStorage.setItem('facet-instance', next); } catch {} }
+    if (current && told !== current) { told = current; send({type: 'use', id: current}); }
+  }
   const notice = text => { $('notice').textContent = text || ''; $('notice').hidden = !text; };
   const send = message => { if (socket && socket.readyState === 1) socket.send(JSON.stringify(message)); };
 
   function render() {
-    const running = instances.filter(item => item.status === 'running');
-    list.replaceChildren(...running.map(item => {
-      const row = document.createElement('li'), button = document.createElement('button');
+    const live = running(), connected = !!socket && socket.readyState === 1;
+    // 我的：every instance, the running ones first. A running one can be chosen; the others are only listed,
+    // since an instance is started on the computer.
+    const ordered = [...live, ...instances.filter(item => item.status !== 'running')];
+    list.replaceChildren(...ordered.map(item => {
+      const row = el('li'), text = el('span', 'text'), isLive = item.status === 'running';
+      text.append(el('b', '', item.name), el('small', '', (isLive ? (item.title || '已打开') : (item.status === 'starting' ? '正在启动…' : '没有运行')) + (item.node ? ' · ' + item.node : '')));
+      const box = el(isLive ? 'button' : 'div', 'item' + (isLive ? ' running' : '') + (item.id === current ? ' current' : ''));
+      if (isLive) { box.type = 'button'; box.dataset.id = item.id; }
+      box.append(el('span', 'dot'), text);
+      if (item.id === current) box.append(el('i', 'mark', '当前'));
+      row.append(box);
+      return row;
+    }));
+    $('noinstances').hidden = instances.length > 0 || !connected;
+    $('empty').hidden = live.length > 0 || !connected;
+    const chosen = instances.find(item => item.id === current);
+    $('current').textContent = chosen ? chosen.name + (chosen.node ? ' · ' + chosen.node : '') : connected ? '没有正在运行的实例' : '未连接';
+    $('current').classList.toggle('live', !!chosen);
+    if (watching) {
+      const watched = instances.find(item => item.id === watching);
+      $('name').textContent = watched ? watched.name : '';
+      if (!watched || watched.status !== 'running') leave('这个实例已经停止');
+    }
+  }
+  // 常用站点：a coloured tile with the first character of the name; in editing mode each can be removed.
+  function renderSites() {
+    const tiles = sites.map((site, index) => {
+      const row = el('li'), button = el('button', 'site');
       button.type = 'button';
-      button.className = 'running';
-      button.dataset.id = item.id;
-      const dot = document.createElement('span'), text = document.createElement('span'), name = document.createElement('b'), title = document.createElement('small');
-      dot.className = 'dot';
-      text.className = 'text';
-      name.textContent = item.name;
-      title.textContent = item.title || '已打开';
-      text.append(name, title);
-      button.append(dot, text);
+      button.dataset.url = site.url;
+      button.append(el('i', 'tile c' + index % 8, Array.from(site.name.trim())[0].toUpperCase()), el('span', 'label', site.name));
+      row.append(button);
+      if (editing) {
+        const remove = el('button', 'remove', '✕');
+        remove.type = 'button';
+        remove.dataset.remove = String(index);
+        remove.setAttribute('aria-label', '删除 ' + site.name);
+        row.append(remove);
+      }
+      return row;
+    });
+    const add = el('li', 'add'), plus = el('button', 'site');
+    plus.type = 'button';
+    plus.dataset.add = '1';
+    plus.append(el('i', 'tile', '+'), el('span', 'label', '添加'));
+    add.append(plus);
+    $('sites').replaceChildren(...tiles, add);
+    $('edit').textContent = editing ? '完成' : '编辑';
+    $('edit').setAttribute('aria-pressed', String(editing));
+    if (!editing) $('adding').hidden = true;
+  }
+  // 标签页 and 最近打开 of the current instance, as the computer last reported them.
+  function renderTabs() {
+    const info = tabsInfo && tabsInfo.id === current ? tabsInfo : null, tabs = info ? info.tabs : [], recent = info ? info.recent : [];
+    $('tablist').replaceChildren(...tabs.map(tab => {
+      const row = el('li'), button = el('button', 'item' + (tab.active ? ' current' : '')), text = el('span', 'text');
+      button.type = 'button';
+      button.dataset.tab = tab.id;
+      text.append(el('b', '', tab.title || (tab.loading ? '正在打开…' : '新标签页')), el('small', '', hostOf(tab.url) || '空白页'));
+      button.append(text);
+      if (tab.active) button.append(el('i', 'mark', '当前'));
+      const close = el('button', 'side', '✕');
+      close.type = 'button';
+      close.dataset.close = tab.id;
+      close.setAttribute('aria-label', '关闭这个标签页');
+      row.append(button, close);
+      return row;
+    }));
+    $('notabs').hidden = tabs.length > 0;
+    $('notabs').textContent = current ? '这里列出当前实例打开的标签页。' : '没有正在运行的实例，所以没有标签页。';
+    $('recent').replaceChildren(...recent.map(entry => {
+      const row = el('li'), button = el('button', 'item'), text = el('span', 'text');
+      button.type = 'button';
+      button.dataset.url = entry.url;
+      text.append(el('b', '', entry.title || hostOf(entry.url)), el('small', '', hostOf(entry.url)));
+      button.append(text);
       row.append(button);
       return row;
     }));
-    $('empty').hidden = running.length > 0 || !socket || socket.readyState !== 1;
-    if (watching) {
-      const current = instances.find(item => item.id === watching);
-      $('name').textContent = current ? current.name : '';
-      if (!current || current.status !== 'running') leave('这个实例已经停止');
-    }
+    $('norecent').hidden = recent.length > 0;
+    // 正在浏览: the page the current instance shows now; one tap goes back to its picture.
+    const active = tabs.find(tab => tab.active);
+    $('resume').hidden = !active || !current;
+    if (active) { $('resumeTitle').textContent = active.title || (active.loading ? '正在打开…' : '新标签页'); $('resumeHost').textContent = hostOf(active.url) || '空白页'; }
+    $('fresh').hidden = !fresh;
+  }
+  function renderLayouts() {
+    $('layouts').replaceChildren(...LAYOUTS.map((row, index) => {
+      const button = el('button', '', row[1]);
+      button.type = 'button';
+      button.dataset.layout = String(index);
+      button.setAttribute('aria-pressed', String(index === layout));
+      return button;
+    }));
+  }
+  // What was typed into a search-or-address box: an address is opened as it is, anything else is searched for
+  // (with Bing, the page the application itself opens in a new tab).
+  // An address without "http://" gets https, as in a browser; this computer's own names and plain IP addresses get http.
+  function target(text) {
+    const value = String(text || '').trim();
+    if (!value) return '';
+    if (/^https?:\/\//i.test(value)) return value;
+    const local = /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#].*)?$/i.test(value);
+    // Another kind of address (file:, javascript:, ...) is passed on as it is and refused where addresses are checked.
+    if (!local && /^[a-z][a-z\d+.-]*:/i.test(value) && !/^[^\s/:]+:\d+([/?#]|$)/.test(value)) return value;
+    if (local) return 'http://' + value;
+    if (!/\s/.test(value) && /^[^\s/?#]+\.[^\s/?#.:]{2,}(:\d+)?([/?#].*)?$/.test(value)) return 'https://' + value;
+    return 'https://www.bing.com/search?q=' + encodeURIComponent(value);
+  }
+  // Opens an address in the current instance and goes to its picture.
+  function openURL(url) {
+    if (!url) return;
+    // The computer checks every address again; this only saves a trip to the picture for one that cannot be opened.
+    if (!/^https?:\/\//i.test(url)) { toast('只能打开 http 或 https 网页'); return; }
+    if (!current) { toast('电脑上还没有正在运行的实例，请先在电脑上的千面里启动一个'); return; }
+    if (fresh) send({type: 'tab', action: 'new', url}); else send({type: 'open', url});
+    fresh = false;
+    $('fresh').hidden = true;
+    watch(current);
   }
 
   function closePeer() {
@@ -62,7 +194,8 @@
   }
   function watch(id) {
     watching = id;
-    home.hidden = true;
+    pick(id);
+    shell.hidden = true;
     stage.hidden = false;
     $('sound').hidden = true;
     showPage(null);
@@ -82,9 +215,11 @@
     panel('');
     closePeer();
     stage.hidden = true;
-    home.hidden = false;
+    shell.hidden = false;
+    show('home');
     notice('');
-    if (message) status(message);
+    render();
+    if (message) { status(message); toast(message); }
   }
   // With sound when the browser allows it; otherwise silent with a button, since phones only start sound from a tap.
   async function play() {
@@ -126,7 +261,16 @@
     }
   }
   function receive(message) {
-    if (message.type === 'hello' || message.type === 'instances') { instances = Array.isArray(message.instances) ? message.instances : []; render(); }
+    if (message.type === 'hello' || message.type === 'instances') {
+      instances = Array.isArray(message.instances) ? message.instances : [];
+      if (Array.isArray(message.sites)) { sites = message.sites; renderSites(); }
+      pick(current);
+      render();
+      renderTabs();
+    }
+    else if (message.type === 'sites' && Array.isArray(message.sites)) { sites = message.sites; renderSites(); }
+    else if (message.type === 'tabs' && message.id === current) { tabsInfo = message; renderTabs(); }
+    else if (message.type === 'note' && !watching) toast(String(message.text || ''));
     else if (message.type === 'signal' && watching && message.data) signal(message.data).catch(() => notice('画面接通失败，请返回后重试'));
     else if (message.type === 'page' && watching) showPage(message);
     else if (message.type === 'note' && watching) { notice(String(message.text || '')); clearTimeout(noteTimer); noteTimer = setTimeout(() => notice(''), 3500); }
@@ -135,7 +279,7 @@
   }
   function connect() {
     socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + (key ? '?k=' + encodeURIComponent(key) : ''));
-    socket.onopen = () => { attempts = 0; closedFor = ''; status('已连接'); render(); if (watching) send({type: 'watch', id: watching, view: viewSize()}); };
+    socket.onopen = () => { attempts = 0; closedFor = ''; told = ''; status('已连接'); render(); if (watching) send({type: 'watch', id: watching, view: viewSize()}); };
     socket.onmessage = event => { let message; try { message = JSON.parse(event.data); } catch { return; } receive(message); };
     socket.onclose = () => {
       closePeer();
@@ -290,7 +434,7 @@
   });
   $('going').addEventListener('submit', event => {
     event.preventDefault();
-    const url = $('url').value.trim();
+    const url = target($('url').value);
     if (url) send({type: 'nav', action: 'go', url});
     panel('');
   });
@@ -312,14 +456,19 @@
   }
   // Turning the phone changes the size; a short wait lets the rotation finish first.
   addEventListener('resize', () => { clearTimeout(viewTimer); viewTimer = setTimeout(tellView, 250); });
-  $('layout').addEventListener('click', () => {
-    layout = (layout + 1) % LAYOUTS.length;
+  function setLayout(index) {
+    layout = index;
     try { localStorage.setItem('facet-layout', String(LAYOUTS[layout][0])); } catch {}
+    renderLayouts();
+    tellView();
+  }
+  $('layout').addEventListener('click', () => {
+    setLayout((layout + 1) % LAYOUTS.length);
     notice(LAYOUTS[layout][1]);
     clearTimeout(noteTimer);
     noteTimer = setTimeout(() => notice(''), 2000);
-    tellView();
   });
+  $('layouts').addEventListener('click', event => { const button = event.target.closest('button[data-layout]'); if (button) setLayout(Number(button.dataset.layout)); });
   // The on-screen keyboard covers the lower part of the page on some phones without making the page smaller;
   // the stage is kept to the part that is still visible, so the box being typed in stays in view.
   function fit() {
@@ -331,12 +480,55 @@
   }
   if (window.visualViewport) { window.visualViewport.addEventListener('resize', fit); window.visualViewport.addEventListener('scroll', fit); }
 
+  // ---- 千面手机版 ----
+  $('tabbar').addEventListener('click', event => { const button = event.target.closest('button[data-view]'); if (button) show(button.dataset.view); });
+  $('current').addEventListener('click', () => show('me'));
   list.addEventListener('click', event => { const button = event.target.closest('button[data-id]'); if (button) watch(button.dataset.id); });
+  $('resume').addEventListener('click', () => { if (current) watch(current); });
+  $('nofresh').addEventListener('click', () => { fresh = false; $('fresh').hidden = true; });
+  $('find').addEventListener('submit', event => {
+    event.preventDefault();
+    const url = target($('query').value);
+    $('query').value = '';
+    $('query').blur();
+    openURL(url);
+  });
+  $('edit').addEventListener('click', () => { editing = !editing; renderSites(); });
+  $('sites').addEventListener('click', event => {
+    const remove = event.target.closest('button[data-remove]'), add = event.target.closest('button[data-add]'), site = event.target.closest('button[data-url]');
+    if (remove) send({type: 'sites-save', sites: sites.filter((_, index) => index !== Number(remove.dataset.remove))});
+    else if (add) { $('adding').hidden = !$('adding').hidden; if (!$('adding').hidden) $('siteName').focus(); }
+    else if (site && !editing) openURL(site.dataset.url);
+  });
+  $('adding').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = $('siteName').value.trim(), url = target($('siteURL').value);
+    if (!name || !url) { toast('请填写名称和网址'); return; }
+    send({type: 'sites-save', sites: [...sites, {name, url}]});
+    $('siteName').value = '';
+    $('siteURL').value = '';
+    $('adding').hidden = true;
+  });
+  $('recent').addEventListener('click', event => { const button = event.target.closest('button[data-url]'); if (button) openURL(button.dataset.url); });
+  $('tablist').addEventListener('click', event => {
+    const tab = event.target.closest('button[data-tab]'), close = event.target.closest('button[data-close]');
+    if (close) send({type: 'tab', action: 'close', tabId: close.dataset.close});
+    else if (tab && current) { send({type: 'tab', action: 'activate', tabId: tab.dataset.tab}); watch(current); }
+  });
+  // A new tab is opened together with its address: the next address chosen on the home page goes into a new tab.
+  $('newtab').addEventListener('click', () => {
+    if (!current) { toast('电脑上还没有正在运行的实例，请先在电脑上的千面里启动一个'); return; }
+    fresh = true;
+    show('home');
+    $('fresh').hidden = false;
+    $('query').focus();
+  });
   $('back').addEventListener('click', () => leave(''));
   $('sound').addEventListener('click', () => play());
   // For checks from the computer side: what the page currently has.
   window.facetLan = {
-    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0]}),
+    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
+    target,
     // Where a point of the picture (fractions of its width and height) is on this screen.
     point: (x, y) => { const at = locate(innerWidth / 2, video.getBoundingClientRect().top + video.getBoundingClientRect().height / 2); return at ? {x: at.left + x * at.width, y: at.top + y * at.height, width: at.width, height: at.height} : null; },
     stats: async () => {
@@ -349,5 +541,8 @@
       return out;
     }
   };
+  renderSites();
+  renderTabs();
+  renderLayouts();
   connect();
 })();
