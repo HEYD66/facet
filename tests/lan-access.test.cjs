@@ -1,0 +1,205 @@
+'use strict';
+// 手机访问的入口：谁能进、凭什么进、能拿到什么。不启动 Electron；画面转发用替身。
+const test = require('node:test'), assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
+const {WebSocket} = require('ws');
+const {LanAccess, loadSettings, normalizeSettings, privateAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS} = require('../src/main/lan-access.cjs');
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function get(port, pathname, headers = {}, method = 'GET') {
+  return new Promise((resolve, reject) => {
+    // A new connection for every request, so a closed server shows as a refused connection.
+    const request = http.request({host: '127.0.0.1', port, path: pathname, method, agent: false, headers: {host: '127.0.0.1:' + port, ...headers}}, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => resolve({status: response.statusCode, headers: response.headers, body}));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+// Resolves with the socket and a reader that waits for the next message of a type.
+function open(port, key, {origin, cookie} = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {headers: {cookie: cookie ?? `${COOKIE}=${key}`}, origin: origin ?? `http://127.0.0.1:${port}`});
+    const inbox = [], waiting = [];
+    socket.on('message', raw => {
+      const message = JSON.parse(String(raw));
+      const index = waiting.findIndex(item => item.type === message.type);
+      if (index >= 0) waiting.splice(index, 1)[0].resolve(message); else inbox.push(message);
+    });
+    const next = (type, ms = 2000) => {
+      const index = inbox.findIndex(item => item.type === type);
+      if (index >= 0) return Promise.resolve(inbox.splice(index, 1)[0]);
+      return new Promise((done, fail) => { const item = {type, resolve: done}; waiting.push(item); setTimeout(() => fail(Error('no ' + type + ' message')), ms); });
+    };
+    socket.on('open', () => resolve({socket, next, send: message => socket.send(JSON.stringify(message))}));
+    socket.on('unexpected-response', (_request, response) => reject(Object.assign(Error('refused'), {status: response.statusCode})));
+    socket.on('error', error => reject(error));
+  });
+}
+function setup(t, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'facet-lan-test-')), file = path.join(dir, 'lan-access.json');
+  const rows = [{id: 'a', name: '实例 1', status: 'running', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', title: ''}];
+  const calls = [];
+  const cast = {
+    viewers: new Map(),
+    async start(viewer, id) { calls.push(['start', id, viewer.localAddress, viewer.remoteAddress]); if (id === 'b') throw Error('实例没有在运行'); this.viewers.set(viewer.id, viewer); },
+    signal(id, data) { calls.push(['signal', data]); },
+    stop(id) { calls.push(['stop']); this.viewers.delete(id); }
+  };
+  const access = new LanAccess({file, settings: loadSettings(file), instances: () => rows, cast, host: '127.0.0.1', interfaces: () => ({'WLAN': [{address: '192.168.1.20', family: 'IPv4', internal: false}]}), ...extra});
+  t.after(async () => { await access.stop(); fs.rmSync(dir, {recursive: true, force: true}); });
+  return {access, file, rows, calls, cast};
+}
+
+test('默认关闭，密钥随机生成并保存；配置损坏时明确报错', t => {
+  const {access, file} = setup(t);
+  assert.deepEqual([access.settings.enabled, access.listening, access.uiSnapshot().addresses.length], [false, false, 0]);
+  assert.match(access.settings.key, /^[A-Za-z0-9_-]{24}$/);
+  assert.notEqual(normalizeSettings(null).key, normalizeSettings(null).key);
+  assert.equal(normalizeSettings({enabled: 'yes', port: 80, key: 'short'}).enabled, false);
+  assert.equal(normalizeSettings({port: 80}).port, null);
+  fs.writeFileSync(file, '{broken');
+  assert.throws(() => loadSettings(file), /手机访问配置损坏/);
+});
+
+test('只把私有网段和本机算作局域网；给手机的地址先列家用网段，虚拟网卡排最后', () => {
+  for (const address of ['192.168.1.5', '10.0.0.8', '172.16.0.1', '172.31.255.254', '127.0.0.1', '169.254.3.4', '::1', 'fe80::1', 'fd12::5', '::ffff:192.168.1.5']) assert.equal(privateAddress(address), true, address);
+  for (const address of ['8.8.8.8', '172.32.0.1', '172.15.0.1', '100.64.0.1', '192.169.1.1', '2001:db8::1', '::ffff:8.8.8.8', '', 'example.com', undefined]) assert.equal(privateAddress(address), false, String(address));
+  const rows = lanAddresses({
+    'vEthernet (WSL)': [{address: '172.26.128.1', family: 'IPv4', internal: false}],
+    'Loopback': [{address: '127.0.0.1', family: 'IPv4', internal: true}],
+    '以太网': [{address: '10.1.2.3', family: 'IPv4', internal: false}, {address: 'fe80::1', family: 'IPv6', internal: false}],
+    'WLAN': [{address: '192.168.1.20', family: 'IPv4', internal: false}],
+    '宽带': [{address: '203.0.113.9', family: 'IPv4', internal: false}],
+    '自动专用': [{address: '169.254.10.1', family: 'IPv4', internal: false}]
+  });
+  assert.deepEqual(rows.map(row => [row.address, row.virtual]), [['192.168.1.20', false], ['10.1.2.3', false], ['172.26.128.1', true]]);
+});
+
+test('候选地址里的 .local 隐藏名换成双方实际通信的地址，其余不动', () => {
+  const hidden = {candidate: {candidate: 'candidate:1 1 udp 2113937151 3f6c1f8e-1b2a-4c5d-9e7f-aabbccddeeff.local 51234 typ host generation 0', sdpMid: '0', sdpMLineIndex: 0}};
+  assert.equal(rewriteCandidate(hidden, '::ffff:192.168.1.20').candidate.candidate, 'candidate:1 1 udp 2113937151 192.168.1.20 51234 typ host generation 0');
+  assert.equal(rewriteCandidate(hidden, '192.168.1.20').candidate.sdpMid, '0');
+  assert.equal(hidden.candidate.candidate.includes('.local'), true, 'the original is not modified');
+  const plain = {candidate: {candidate: 'candidate:1 1 udp 2113937151 192.168.1.7 51234 typ host', sdpMid: '0'}};
+  assert.equal(rewriteCandidate(plain, '192.168.1.20'), plain);
+  assert.equal(rewriteCandidate(hidden, 'not-an-address'), hidden);
+  const description = {description: {type: 'offer', sdp: 'v=0'}};
+  assert.equal(rewriteCandidate(description, '192.168.1.20'), description);
+});
+
+test('开启后才监听；没有密钥、密钥不对、用域名访问、从公网来访都进不来；密钥只用一次换成 Cookie', async t => {
+  const {access, file} = setup(t);
+  const on = await access.save({enabled: true});
+  assert.equal(on.running, true);
+  const {port, key} = access.settings;
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).enabled, true);
+  assert.deepEqual(on.addresses, [{name: 'WLAN', address: '192.168.1.20', virtual: false, url: `http://192.168.1.20:${port}/?k=${key}`}]);
+
+  const bare = await get(port, '/');
+  assert.equal(bare.status, 403);
+  assert.match(bare.body, /用手机扫描那里的二维码/);
+  assert.equal(bare.headers['set-cookie'], undefined);
+  assert.equal((await get(port, '/?k=' + 'x'.repeat(24))).status, 403);
+  assert.equal((await get(port, '/viewer.js')).status, 403, 'page files need the key as well');
+
+  const entry = await get(port, '/?k=' + key);
+  assert.equal(entry.status, 302);
+  assert.equal(entry.headers.location, '/');
+  assert.match(entry.headers['set-cookie'][0], new RegExp(`^${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict`));
+  const cookie = {cookie: `${COOKIE}=${key}`};
+  const page = await get(port, '/', cookie);
+  assert.equal(page.status, 200);
+  assert.match(page.body, /<title>千面 · 手机访问<\/title>/);
+  assert.match(page.headers['content-security-policy'], /default-src 'self'/);
+  assert.equal(page.headers['cache-control'], 'no-store');
+  for (const [pathname, type] of [['/viewer.js', 'text/javascript'], ['/viewer.css', 'text/css']]) {
+    const file = await get(port, pathname, cookie);
+    assert.equal(file.status, 200);
+    assert(file.headers['content-type'].startsWith(type));
+  }
+  assert.equal((await get(port, '/v1/instances', cookie)).status, 404, 'nothing of the control API is served here');
+  assert.equal((await get(port, '/../main/main.cjs', cookie)).status, 404);
+  assert.equal((await get(port, '/', cookie, 'POST')).status, 405);
+  // A name instead of an address is how a hostile web page would reach a local server (DNS rebinding).
+  assert.equal((await get(port, '/', {...cookie, host: 'evil.example:' + port})).status, 403);
+  assert.equal((await get(port, '/', {...cookie, host: '127.0.0.1:1'})).status, 403);
+  assert.equal((await get(port, '/', {...cookie, host: '8.8.8.8:' + port})).status, 403);
+
+  // A visitor from a public address is refused whatever it sends.
+  const answer = {};
+  access.handle({url: '/?k=' + key, method: 'GET', headers: {host: '203.0.113.9:' + port}, socket: {remoteAddress: '203.0.113.50'}}, {writeHead(status) { answer.status = status; }, end() {}});
+  assert.equal(answer.status, 403);
+
+  await access.save({enabled: false});
+  assert.equal(access.listening, false);
+  await assert.rejects(get(port, '/', cookie), /ECONNREFUSED/);
+});
+
+test('手机拿到实例名单，点开实例时由转发方接手，双方的信令原样转交并换掉隐藏名', async t => {
+  const {access, rows, calls, cast} = setup(t);
+  await access.save({enabled: true});
+  const {port, key} = access.settings;
+  await assert.rejects(open(port, key, {cookie: ''}), error => error.status === 403);
+  await assert.rejects(open(port, key, {origin: 'http://evil.example'}), error => error.status === 403);
+
+  const phone = await open(port, key);
+  assert.deepEqual((await phone.next('hello')).instances, [{id: 'a', name: '实例 1', status: 'running', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', title: ''}]);
+  assert.equal(access.uiSnapshot().viewers, 1);
+  rows[1].status = 'running';
+  access.changed();
+  access.changed();
+  assert.equal((await phone.next('instances')).instances[1].status, 'running');
+
+  phone.send({type: 'signal', data: {candidate: {candidate: 'x'}}});
+  phone.send({type: 'watch', id: 'a'});
+  await sleep(60);
+  assert.deepEqual(calls, [['start', 'a', '127.0.0.1', '127.0.0.1']], 'signals before watching are dropped');
+  const viewer = [...cast.viewers.values()][0];
+  viewer.send({description: {type: 'offer', sdp: 'v=0'}});
+  viewer.send({candidate: {candidate: 'candidate:1 1 udp 1 abc.local 5000 typ host', sdpMid: '0', sdpMLineIndex: 0}});
+  assert.deepEqual((await phone.next('signal')).data, {description: {type: 'offer', sdp: 'v=0'}});
+  assert.equal((await phone.next('signal')).data.candidate.candidate, 'candidate:1 1 udp 1 127.0.0.1 5000 typ host');
+  phone.send({type: 'signal', data: {candidate: {candidate: 'candidate:2 1 udp 1 phone.local 6000 typ host', sdpMid: '0', sdpMLineIndex: 0}}});
+  await sleep(60);
+  assert.deepEqual(calls.at(-1), ['signal', {candidate: {candidate: 'candidate:2 1 udp 1 127.0.0.1 6000 typ host', sdpMid: '0', sdpMLineIndex: 0}}]);
+
+  // Opening another instance leaves the first; one that cannot be shown is reported, and the phone stays connected.
+  rows[1].status = 'stopped';
+  phone.send({type: 'watch', id: 'b'});
+  assert.equal((await phone.next('stopped')).reason, '实例没有在运行');
+  assert.deepEqual(calls.slice(-2), [['stop'], ['start', 'b', '127.0.0.1', '127.0.0.1']]);
+  phone.send({type: 'watch', id: 'a'});
+  await sleep(60);
+  phone.send({type: 'leave'});
+  await sleep(60);
+  assert.deepEqual(calls.at(-1), ['stop']);
+  phone.send({type: 'watch', id: 'a'});
+  await sleep(60);
+  const before = calls.length;
+  phone.socket.close();
+  await sleep(80);
+  assert.deepEqual(calls.slice(before), [['stop']], 'closing the page ends the cast');
+  assert.equal(access.uiSnapshot().viewers, 0);
+});
+
+test('同时连接的手机有上限；更换密钥后旧连接断开、旧密钥失效', async t => {
+  const {access} = setup(t);
+  await access.save({enabled: true});
+  const {port, key} = access.settings;
+  const phones = [];
+  for (let i = 0; i < MAX_VIEWERS; i++) phones.push(await open(port, key));
+  await assert.rejects(open(port, key), error => error.status === 503);
+  const closed = new Promise(resolve => phones[0].socket.once('close', resolve));
+  const next = await access.save({regenerateKey: true});
+  assert.notEqual(next.key, key);
+  assert.equal(next.running, true);
+  assert.equal((await phones[0].next('ended')).reason, '密钥已更换，请重新扫码');
+  await closed;
+  assert.equal((await get(port, '/', {cookie: `${COOKIE}=${key}`})).status, 403);
+  assert.equal((await get(port, '/', {cookie: `${COOKIE}=${next.key}`})).status, 200);
+  await assert.rejects(open(port, key), error => error.status === 403);
+});

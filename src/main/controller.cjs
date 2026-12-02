@@ -54,7 +54,7 @@ class Controller {
  setVolume(id,volume){const x=this.store.get(id),v=Math.round(Number(volume));const patch={volume:v};if(v>0&&x.muted)patch.muted=false;this.store.update(id,patch);this.applyAudio(id);this.sendVolume(id);this.emitSoon();return {volume:this.volumeFor(id),muted:this.store.get(id).muted===true};}
  applyAudio(id){const r=this.runtimes.get(id);if(!r)return;const muted=this.mutedFor(id),list=new Set();const add=wc=>{if(wc&&!wc.isDestroyed())list.add(wc);};add(r.view?.webContents);for(const w of r.popups||[])if(!w.isDestroyed())add(w.webContents);const ses=r.view?.webContents?.session;if(ses)for(const wc of require('electron').webContents.getAllWebContents())try{if(!wc.isDestroyed()&&wc.session===ses)add(wc);}catch{}for(const wc of list)try{wc.setAudioMuted(muted);}catch{}}
  setMuted(id,muted){if(id==null)this.store.setMuted(muted===true);else{this.store.get(id);this.store.update(id,{muted:muted===true});}for(const key of this.runtimes.keys())this.applyAudio(key);this.emit();return {global:this.store.muted,instance:id==null?undefined:this.mutedFor(id)};}
- emit(){if(this.emitTimer){clearTimeout(this.emitTimer);this.emitTimer=null;}if(!this.window.isDestroyed()&&!this.disposing)this.window.webContents.send('core:state',this.snapshot());}
+ emit(){if(this.emitTimer){clearTimeout(this.emitTimer);this.emitTimer=null;}if(!this.window.isDestroyed()&&!this.disposing)this.window.webContents.send('core:state',this.snapshot());this.lanAccess?.changed();}
  // 网页标题/加载状态、检测进度这类高频变化合并为一次推送；其他操作仍立即推送。
  emitSoon(){if(this.emitTimer)return;this.emitTimer=setTimeout(()=>{this.emitTimer=null;this.emit();},60);}
  flushEmit(){if(this.emitTimer)this.emit();}

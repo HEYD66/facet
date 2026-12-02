@@ -1,0 +1,292 @@
+'use strict';
+// 手机访问（局域网）：打开开关后，在本机开一个网页入口。同一局域网里的手机用浏览器打开千面给出的地址，
+// 就能看到正在运行的实例，并通过 lan-cast.cjs 收到实例的实时画面和声音。
+//
+// 入口的规矩：
+//   - 默认关闭；关闭时不监听任何端口。
+//   - 只接受私有网段（家里的局域网）和本机的来访地址，Host 也必须是 IP 字面量，域名一律拒绝。
+//   - 每个请求都要带访问密钥：地址里的 k 参数只用一次，换成 HttpOnly Cookie；没有密钥的设备进不来。
+//   - 这里只提供页面、实例名单和信令转发，不提供本地控制 API 的任何能力。
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const VERSION = 1;
+const COOKIE = 'facet_lan';
+const MIN_PORT = 20000;
+const MAX_PORT = 49000;
+const MAX_VIEWERS = 4;
+const VIEWER_DIR = path.join(__dirname, '../lan-viewer');
+const FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/viewer.js': ['viewer.js', 'text/javascript; charset=utf-8'],
+  '/viewer.css': ['viewer.css', 'text/css; charset=utf-8']
+};
+const HEADERS = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'self'; connect-src 'self' ws:; media-src 'self' blob: mediastream:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+};
+
+const randomKey = () => crypto.randomBytes(18).toString('base64url');
+const validPort = value => { const port = Number(value); return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : null; };
+function normalizeSettings(value) {
+  const input = value && typeof value === 'object' ? value : {};
+  return {
+    version: VERSION,
+    enabled: input.enabled === true,
+    port: validPort(input.port),
+    key: typeof input.key === 'string' && /^[A-Za-z0-9_-]{20,100}$/.test(input.key) ? input.key : randomKey()
+  };
+}
+function loadSettings(file) {
+  try { return normalizeSettings(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw Error('手机访问配置损坏，请删除 lan-access.json 后重启应用');
+    return normalizeSettings(null);
+  }
+}
+function saveSettings(file, value) {
+  const next = normalizeSettings(value), temp = file + '.tmp-' + process.pid;
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  fs.writeFileSync(temp, JSON.stringify(next, null, 2) + '\n', {encoding: 'utf8', mode: 0o600});
+  fs.renameSync(temp, file);
+  return next;
+}
+// An IPv4-mapped IPv6 address is the IPv4 address it carries.
+const plainAddress = value => { const text = String(value || ''); return /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(text) ? text.slice(7) : text; };
+// Loopback, the RFC 1918 ranges, link-local, and IPv6 unique-local / link-local. Everything else is the internet.
+function privateAddress(value) {
+  const address = plainAddress(value);
+  if (net.isIPv4(address)) {
+    const [a, b] = address.split('.').map(Number);
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  if (net.isIPv6(address)) { const text = address.toLowerCase(); return text === '::1' || /^f[cd]/.test(text) || /^fe[89ab]/.test(text); }
+  return false;
+}
+// The addresses a phone can be told to open, most likely home network first. Adapters of virtual machines
+// and containers also carry private addresses; they are listed last because a phone cannot reach them.
+function lanAddresses(interfaces = os.networkInterfaces()) {
+  const rows = [];
+  for (const [name, list] of Object.entries(interfaces || {})) for (const item of list || []) {
+    if (item.internal || item.family !== 'IPv4' || !privateAddress(item.address) || item.address.startsWith('169.254.')) continue;
+    const virtual = /vethernet|wsl|hyper-v|vmware|virtualbox|docker|loopback|tailscale|zerotier|tap|tun/i.test(name);
+    const rank = (virtual ? 10 : 0) + (item.address.startsWith('192.168.') ? 0 : item.address.startsWith('10.') ? 1 : 2);
+    rows.push({name, address: item.address, virtual, rank});
+  }
+  return rows.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name)).map(({rank, ...row}) => row);
+}
+function sameText(a, b) {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+function cookieValue(header, name) {
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return '';
+}
+// Browsers hide local addresses in ICE candidates behind random ".local" names that the other side often
+// cannot resolve. Both sides are already talking to each other over this server, so the name is replaced
+// with the address the connection really uses.
+function rewriteCandidate(data, address) {
+  const candidate = data?.candidate;
+  if (!candidate || typeof candidate.candidate !== 'string' || !net.isIP(plainAddress(address))) return data;
+  const parts = candidate.candidate.split(' ');
+  if (parts.length < 8 || !/\.local$/i.test(parts[4])) return data;
+  parts[4] = plainAddress(address);
+  return {...data, candidate: {...candidate, candidate: parts.join(' ')}};
+}
+function canListen(port, host) {
+  return new Promise(resolve => {
+    const server = net.createServer();
+    const done = value => { server.removeAllListeners(); try { server.close(); } catch {} resolve(value); };
+    server.once('error', () => done(false));
+    server.listen({port, host}, () => done(true));
+  });
+}
+async function choosePort(host) {
+  for (let i = 0; i < 80; i++) {
+    const port = MIN_PORT + Math.floor(Math.random() * (MAX_PORT - MIN_PORT + 1));
+    if (await canListen(port, host)) return port;
+  }
+  throw Error('无法为手机访问分配端口');
+}
+const DENIED = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>千面 · 手机访问</title><body style="font:16px/1.6 system-ui,sans-serif;margin:32px;color:#222"><h1 style="font-size:20px">无法打开</h1><p>请在电脑上的千面里打开「应用设置 → 手机访问」，用手机扫描那里的二维码，或打开那里显示的完整地址。</p></body></html>';
+
+// instances(): [{id, name, status, title}] for the list shown on the phone.
+// cast: {start(viewer, instanceId), signal(viewerId, data), stop(viewerId)}; viewer = {id, localAddress, remoteAddress, send(data), end(reason)}.
+class LanAccess {
+  constructor({file, settings, instances = () => [], cast = null, host = '0.0.0.0', interfaces = () => os.networkInterfaces(), log = () => {}} = {}) {
+    this.file = file;
+    this.settings = normalizeSettings(settings);
+    this.instances = instances;
+    this.cast = cast;
+    this.host = host;
+    this.interfaces = interfaces;
+    this.log = log;
+    this.server = null;
+    this.sockets = null;
+    this.viewers = new Map();
+    this.listening = false;
+    this.error = '';
+    this.timer = null;
+  }
+  uiSnapshot() {
+    const {enabled, port, key} = this.settings;
+    return {
+      enabled, running: this.listening, port, key, error: this.error, viewers: this.viewers.size,
+      addresses: this.listening ? lanAddresses(this.interfaces()).map(row => ({...row, url: `http://${row.address}:${port}/?k=${key}`})) : []
+    };
+  }
+  async save(patch = {}) {
+    if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') throw Error('手机访问开关无效');
+    const next = normalizeSettings({...this.settings, enabled: patch.enabled === undefined ? this.settings.enabled : patch.enabled});
+    if (patch.regenerateKey === true) next.key = randomKey();
+    const rekeyed = next.key !== this.settings.key;
+    this.settings = this.file ? saveSettings(this.file, next) : next;
+    // A new key ends every session opened with the old one.
+    if (rekeyed) this.dropViewers('密钥已更换，请重新扫码');
+    if (next.enabled) await this.start(); else await this.stop();
+    return this.uiSnapshot();
+  }
+  async start() {
+    if (!this.settings.enabled || this.server) return this.uiSnapshot();
+    this.error = '';
+    try {
+      if (!this.settings.port || !await canListen(this.settings.port, this.host)) {
+        this.settings.port = await choosePort(this.host);
+        if (this.file) this.settings = saveSettings(this.file, this.settings);
+      }
+      const server = http.createServer((request, response) => this.handle(request, response));
+      const {WebSocketServer} = require('ws');
+      this.sockets = new WebSocketServer({noServer: true, maxPayload: 64 * 1024});
+      server.on('upgrade', (request, socket, head) => this.upgrade(request, socket, head));
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen({host: this.host, port: this.settings.port}, () => { server.removeListener('error', reject); resolve(); });
+      });
+      this.server = server;
+      this.listening = true;
+      this.log('手机访问已开启，端口 ' + this.settings.port);
+    } catch (error) {
+      this.sockets = null;
+      this.error = '手机访问启动失败：' + String(error?.message || error).replace(/[\r\n]/g, ' ').slice(0, 200);
+      throw Error(this.error);
+    }
+    return this.uiSnapshot();
+  }
+  async stop() {
+    const server = this.server;
+    this.server = null;
+    this.listening = false;
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.dropViewers('电脑上已关闭手机访问');
+    this.sockets = null;
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(() => resolve()));
+      this.log('手机访问已关闭');
+    }
+  }
+  dropViewers(reason) {
+    for (const viewer of [...this.viewers.values()]) viewer.end(reason);
+  }
+  // Called by the application whenever instances start, stop or change title; phones get one update at most every 300 ms.
+  changed() {
+    if (!this.listening) return;
+    // A cast follows its instance to another tab at once, or ends when the instance stops.
+    try { this.cast?.refresh?.(); } catch {}
+    if (!this.viewers.size || this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const instances = this.list();
+      for (const viewer of this.viewers.values()) viewer.push({type: 'instances', instances});
+    }, 300);
+    this.timer.unref?.();
+  }
+  list() {
+    try { return (this.instances() || []).slice(0, 200).map(row => ({id: String(row.id), name: String(row.name || '').slice(0, 80), status: String(row.status || 'stopped'), title: String(row.title || '').slice(0, 120)})); }
+    catch { return []; }
+  }
+  // Who is asking, by what name, and with which key.
+  admitted(request) {
+    const remote = request.socket.remoteAddress;
+    if (!privateAddress(remote)) return {ok: false, status: 403};
+    const host = /^(\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d{1,5})$/.exec(String(request.headers.host || ''));
+    if (!host || Number(host[2]) !== this.settings.port || (host[1] !== 'localhost' && !privateAddress(host[1]))) return {ok: false, status: 403};
+    return {ok: true, host: host[0], authorized: sameText(cookieValue(request.headers.cookie, COOKIE), this.settings.key)};
+  }
+  handle(request, response) {
+    const deny = (status = 403) => { response.writeHead(status, {...HEADERS, 'content-type': 'text/html; charset=utf-8'}); response.end(DENIED); };
+    let url;
+    try { url = new URL(request.url, 'http://facet.invalid'); } catch { return deny(400); }
+    const who = this.admitted(request);
+    if (!who.ok) return deny(who.status);
+    if (request.method !== 'GET' && request.method !== 'HEAD') return deny(405);
+    // The key in the address is traded for a cookie once, so it does not stay in the address bar or the history.
+    if (url.pathname === '/' && url.searchParams.has('k')) {
+      if (!sameText(url.searchParams.get('k'), this.settings.key)) return deny();
+      response.writeHead(302, {...HEADERS, location: '/', 'set-cookie': `${COOKIE}=${this.settings.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`});
+      return response.end();
+    }
+    if (!who.authorized) return deny();
+    const file = FILES[url.pathname];
+    if (!file) return deny(404);
+    let body;
+    try { body = fs.readFileSync(path.join(VIEWER_DIR, file[0])); } catch { return deny(500); }
+    response.writeHead(200, {...HEADERS, 'content-type': file[1]});
+    response.end(request.method === 'HEAD' ? undefined : body);
+  }
+  upgrade(request, socket, head) {
+    const refuse = status => { try { socket.write(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\n\r\n`); } catch {} socket.destroy(); };
+    const who = this.admitted(request);
+    let pathname = '';
+    try { pathname = new URL(request.url, 'http://facet.invalid').pathname; } catch {}
+    // A page from another site must not be able to open this channel with the phone's cookie.
+    if (!who.ok || !who.authorized || pathname !== '/ws' || request.headers.origin !== 'http://' + who.host) return refuse(403);
+    if (!this.sockets || this.viewers.size >= MAX_VIEWERS) return refuse(503);
+    this.sockets.handleUpgrade(request, socket, head, ws => this.accept(ws, request));
+  }
+  accept(ws, request) {
+    const viewer = {
+      id: crypto.randomUUID(), watching: null, closed: false,
+      remoteAddress: plainAddress(request.socket.remoteAddress), localAddress: plainAddress(request.socket.localAddress),
+      push: message => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); },
+      // What the casting page says goes to the phone; its hidden local name becomes this computer's address on the phone's network.
+      send: data => viewer.push({type: 'signal', data: rewriteCandidate(data, viewer.localAddress)}),
+      end: reason => { viewer.push({type: 'ended', reason: String(reason || '')}); ws.close(); }
+    };
+    this.viewers.set(viewer.id, viewer);
+    const leave = () => { if (viewer.watching) { viewer.watching = null; try { this.cast?.stop(viewer.id); } catch {} } };
+    ws.on('close', () => { viewer.closed = true; leave(); this.viewers.delete(viewer.id); });
+    ws.on('error', () => {});
+    ws.on('message', async raw => {
+      let message;
+      try { message = JSON.parse(String(raw)); } catch { return; }
+      if (!message || typeof message !== 'object') return;
+      try {
+        if (message.type === 'watch' && typeof message.id === 'string') {
+          if (!this.cast) throw Error('画面转发还没有准备好');
+          leave();
+          viewer.watching = message.id;
+          await this.cast.start(viewer, message.id);
+        } else if (message.type === 'signal' && viewer.watching && message.data && typeof message.data === 'object') {
+          this.cast?.signal(viewer.id, rewriteCandidate(message.data, viewer.remoteAddress));
+        } else if (message.type === 'leave') leave();
+      } catch (error) {
+        viewer.watching = null;
+        viewer.push({type: 'stopped', reason: String(error?.message || '无法打开这个实例').slice(0, 200)});
+      }
+    });
+    viewer.push({type: 'hello', instances: this.list()});
+  }
+}
+module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS};

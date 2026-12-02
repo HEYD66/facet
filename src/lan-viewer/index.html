@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#11161c">
+<title>千面 · 手机访问</title>
+<link rel="stylesheet" href="/viewer.css">
+</head>
+<body>
+<main id="home">
+  <header>
+    <h1>千面</h1>
+    <p id="status" role="status">正在连接电脑…</p>
+  </header>
+  <ul id="instances" aria-label="正在运行的实例"></ul>
+  <p id="empty" hidden>电脑上还没有正在运行的实例。在电脑上的千面里启动一个，这里会自动出现。</p>
+</main>
+<section id="stage" hidden>
+  <video id="video" playsinline autoplay></video>
+  <div id="bar">
+    <button id="back" type="button">返回</button>
+    <span id="name"></span>
+    <button id="sound" type="button" hidden>点这里开声音</button>
+  </div>
+  <p id="notice" role="status" hidden></p>
+</section>
+<script src="/viewer.js"></script>
+</body>
+</html>

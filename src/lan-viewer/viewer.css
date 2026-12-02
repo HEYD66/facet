@@ -1,0 +1,27 @@
+/* 手机访问页面：实例名单和实时画面。只用系统字体，不加载任何外部资源。 */
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#11161c;color:#e8edf2;font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit}
+[hidden]{display:none!important}
+#home{max-width:640px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+#home header{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
+#home h1{margin:0;font-size:22px}
+#status{margin:0;color:#9aa7b4;font-size:14px}
+#instances{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+#instances button{display:flex;align-items:center;gap:12px;width:100%;min-height:64px;padding:12px 14px;border:1px solid #2a343f;border-radius:12px;background:#1a222b;text-align:left}
+#instances button:active{background:#232e39}
+#instances button:disabled{opacity:.55}
+#instances .dot{flex:none;width:10px;height:10px;border-radius:50%;background:#5c6b7a}
+#instances .running .dot{background:#3ecf8e}
+#instances .text{min-width:0;flex:1}
+#instances b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#instances small{display:block;color:#9aa7b4;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#empty{margin:24px 4px;color:#9aa7b4}
+#stage{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+#video{flex:1;min-height:0;width:100%;background:#000;object-fit:contain}
+#bar{flex:none;display:flex;align-items:center;gap:10px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#11161c}
+#bar button{min-height:40px;padding:0 14px;border:1px solid #2a343f;border-radius:10px;background:#1a222b}
+#name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9d3dd;font-size:14px}
+#sound{border-color:#3ecf8e!important;color:#3ecf8e}
+#notice{position:absolute;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));margin:0;padding:10px 12px;border-radius:10px;background:rgba(17,22,28,.92);color:#e8edf2;font-size:14px;text-align:center}
+@media (orientation:landscape){#bar{position:absolute;left:0;right:0;bottom:0;background:rgba(17,22,28,.72)}}
