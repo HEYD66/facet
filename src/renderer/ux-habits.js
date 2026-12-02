@@ -24,7 +24,7 @@ function restoreUiState(){
  runtimeOutputChannel=uiOneOf(f.runtimeOutputChannel,['all','stdout','stderr'],'all');
  runtimeOutputSearch=uiText(f.runtimeOutputSearch,'');
  const sources=new Set([...(state.library||[]).map(x=>x.id),...(state.events||[]).map(x=>x.sourceId).filter(Boolean)]);
- librarySort=uiOneOf(f.librarySort,['original','latency','favorite','name'],librarySort);
+ librarySort=uiOneOf(f.librarySort,['original','latency','purity','favorite','name'],librarySort);
  libraryOnly=uiOneOf(f.libraryOnly,['all','favorites','available'],libraryOnly);
  libraryConcurrency=uiOneOf(f.libraryConcurrency,[1,2,3,4,5,6,8,10,12,16],libraryConcurrency);
  libraryMinSuccess=uiOneOf(f.libraryMinSuccess,[0,1,2,3,5,10],libraryMinSuccess);

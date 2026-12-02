@@ -630,9 +630,9 @@ input.switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .batch-sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
 .selection-count{margin:0 0 0 auto!important}
 .proxy-management .library-table{max-height:480px}
-.compact-node-table{table-layout:fixed;min-width:720px}
+.compact-node-table{table-layout:fixed;min-width:852px}
 .compact-node-table th,.compact-node-table td{height:36px;padding:0 8px;line-height:1.3;white-space:nowrap}
-.compact-node-table th:nth-child(1){width:38px}.compact-node-table th:nth-child(3){width:154px}.compact-node-table th:nth-child(4){width:168px}.compact-node-table th:nth-child(5){width:104px}.compact-node-table th:nth-child(6){width:96px}
+.compact-node-table th:nth-child(1){width:38px}.compact-node-table th:nth-child(3){width:154px}.compact-node-table th:nth-child(4){width:168px}.compact-node-table th:nth-child(5){width:132px}.compact-node-table th:nth-child(6){width:104px}.compact-node-table th:nth-child(7){width:96px}
 .compact-node-table td:first-child{font-family:inherit}
 .compact-node-table tr[data-hint="true"] td{color:var(--muted)}
 .compact-node-table td.node-identity{height:auto;padding-top:4px;padding-bottom:4px;white-space:normal}
@@ -1061,3 +1061,10 @@ html[data-frame="custom"] .toast{top:80px}
 .grid-tile .grid-tile-head[draggable="true"]{cursor:grab}
 .grid-tile.grid-drop-before{box-shadow:-3px 0 0 0 var(--accent),0 0 0 1px var(--accent)}
 .grid-tile.grid-drop-after{box-shadow:3px 0 0 0 var(--accent),0 0 0 1px var(--accent)}
+
+/* 纯净度：IPPure 系数越低越纯净，颜色只看分档；保存的上次结果保留颜色但变淡 */
+.node-result[data-result-kind="purity"]{white-space:nowrap}
+.node-result.purity-good,.node-result.saved.purity-good{color:var(--green)}
+.node-result.purity-fair,.node-result.saved.purity-fair{color:var(--amber)}
+.node-result.purity-bad,.node-result.saved.purity-bad{color:var(--red)}
+.node-result.saved[class*="purity-"]{opacity:.72}

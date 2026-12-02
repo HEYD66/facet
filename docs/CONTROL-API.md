@@ -93,7 +93,13 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 - `total`（本次候选数）、`checked`（已得出结论的候选数）、`usable`、`plain`、`encrypted`。
 - `result`：运行中为 `null`；结束后为 `{imported,sourceId,cancelled,error}`。`error` 非空表示未正常完成，此时 `imported` 仍可能大于 0（已验证的节点会保存）。
 
-`running:false` 且 `id` 与启动时返回的一致才算结束，再核对 `result.imported` 以及 `library[]` 中 `free:true` 的源（`fetchedAt` 为最近一次获取时间；它固定排在 `library[]` 第一个，按 `id` 或 `free` 查找，不要按序号）。候选节点通过内置 Mihomo 的临时内核访问 `https://www.cloudflare.com/cdn-cgi/trace`，返回出口 IP 才算可用；随后经同一节点依次询问出口 IP 查询服务（IP.SB、GeoJS、ipapi.co、ipwho.is，单个 4 秒、合计 9 秒以内），取得国家、地区、城市、时区和运营商。验证结果同时写入该节点的连通性和出口 IP 记录，字段与 `diagnostic-start` 的 `ip` 检测相同；查询服务都没有返回有效国家和 IANA 时区时，节点仍然导入，出口 IP 记录只有 IP 和国家（`timezone` 为空，`provider` 为 `Cloudflare trace`），此时按该节点新建实例会返回 `regionNotice`。默认追加：免费节点源的 `updatedAt` 不变，原有节点和检测记录保留，节点库任何源里已有的地址不再验证；`replace:true` 在找到新节点后清空原有免费节点及其检测记录。停止或出错时保留已验证的节点；应用退出时任务中止，不再写入。snapshot 不含节点密码。公开列表下载走系统网络，与订阅下载的限制相同（仅公网地址、2 MB 上限）。
+`running:false` 且 `id` 与启动时返回的一致才算结束，再核对 `result.imported` 以及 `library[]` 中 `free:true` 的源（`fetchedAt` 为最近一次获取时间；它固定排在 `library[]` 第一个，按 `id` 或 `free` 查找，不要按序号）。候选节点通过内置 Mihomo 的临时内核访问 `https://www.cloudflare.com/cdn-cgi/trace`，返回出口 IP 才算可用；随后经同一节点依次询问出口 IP 查询服务（IP.SB、GeoJS、ipapi.co、ipwho.is，单个 4 秒、合计 9 秒以内），取得国家、地区、城市、时区和运营商。验证结果同时写入该节点的连通性和出口 IP 记录，字段与 `diagnostic-start` 的 `ip` 检测相同；查询服务都没有返回有效国家和 IANA 时区时，节点仍然导入，出口 IP 记录只有 IP 和国家（`timezone` 为空，`provider` 为 `Cloudflare trace`），此时按该节点新建实例会返回 `regionNotice`。通过验证的节点还会经同一节点向 IPPure 问一次纯净度（4 秒以内），结果写入该节点的 `purity` 记录，字段见下一节；问不到不影响导入，只是没有这条记录。默认追加：免费节点源的 `updatedAt` 不变，原有节点和检测记录保留，节点库任何源里已有的地址不再验证；`replace:true` 在找到新节点后清空原有免费节点及其检测记录。停止或出错时保留已验证的节点；应用退出时任务中止，不再写入。snapshot 不含节点密码。公开列表下载走系统网络，与订阅下载的限制相同（仅公网地址、2 MB 上限）。
+
+## 节点纯净度（2026-12-02，当前源码未发布）
+
+`diagnostic-start` 的 `kind` 可取 `latency`、`ip`、`speed`、`purity`。`purity` 通过所选节点访问 IPPure（`https://my.ippure.com/v1/info`），IPPure 回答的是发起请求的地址，所以它看到的是节点的出口 IP。千面只转述它的结论，不自己计算。
+
+成功结果的字段：`ip`、`score`（IPPure 系数，0–100 的整数，越低越纯净）、`residential`（`true` 住宅、`false` 机房、`null` 未说明）、`broadcast`（`true` 广播、`false` 原生、`null` 未说明）、`provider`（`IPPure`）、`queriedAt`。失败时 `ok:false` 并带 `error`；HTTP 429 表示 IPPure 限流，不等于节点不可用。结果和其他检测一样出现在 snapshot 的 `diagnostics.results[]`，并计入 `diagnostic-history` 中该节点的 `purity`（`ok`、`total`、`last`、`lastOk`、`recent[]`，`recent[]` 的成功项带 `score`）。这是第三方的免费接口，没有用量承诺。
 
 ## 新建实例的默认扩展（2026-10-23，当前源码未发布）
 

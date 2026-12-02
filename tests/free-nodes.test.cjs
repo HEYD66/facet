@@ -169,7 +169,7 @@ test('a run downloads lists, verifies in batches, saves the target and records t
           assert.notEqual(catalog.signature(candidate.node), 'http|8.0.0.2|8080');
           // Every other candidate is dead.
           const alive = Number(String(candidate.node.server).split('.')[3]) % 2 === 0;
-          context.onResult(candidate, alive ? {ok: true, node: {...candidate.node, name: 'candidate'}, ip: '9.9.9.' + batches.length, countryCode: 'DE', latencyMs: 80, geo: {ip: '9.9.9.' + batches.length, countryCode: 'DE', country: 'Germany', region: 'Hesse', city: 'Frankfurt', timezone: 'Europe/Berlin', isp: 'Example Net', provider: 'IP.SB', queriedAt: '2026-11-11T00:00:00.000Z'}} : {ok: false, reason: 'failed'});
+          context.onResult(candidate, alive ? {ok: true, node: {...candidate.node, name: 'candidate'}, ip: '9.9.9.' + batches.length, countryCode: 'DE', latencyMs: 80, geo: {ip: '9.9.9.' + batches.length, countryCode: 'DE', country: 'Germany', region: 'Hesse', city: 'Frankfurt', timezone: 'Europe/Berlin', isp: 'Example Net', provider: 'IP.SB', queriedAt: '2026-11-11T00:00:00.000Z'}, purity: {ip: '9.9.9.' + batches.length, score: 18, residential: false, broadcast: true, provider: 'IPPure', queriedAt: '2026-11-11T00:00:01.000Z'}} : {ok: false, reason: 'failed'});
         }
       }
     });
@@ -200,6 +200,10 @@ test('a run downloads lists, verifies in batches, saves the target and records t
       assert.deepEqual([latency.ok, latency.latencyMs, ip.ok, ip.countryCode, ip.country], [true, 80, true, 'DE', '德国']);
       assert.deepEqual([ip.timezone, ip.city, ip.isp, ip.provider, ip.queriedAt], ['Europe/Berlin', 'Frankfurt', 'Example Net', 'IP.SB', '2026-11-11T00:00:00.000Z']);
       assert(latency.at >= source.updatedAt && ip.at >= source.updatedAt, 'results count for this source version');
+      // IPPure's verdict from the verification is stored as a purity check of this node, live and in the history.
+      const purity = t.controller.diagnostics.results.get(JSON.stringify([source.id, node.name, 'purity']));
+      assert.deepEqual([purity.ok, purity.ip, purity.score, purity.residential, purity.broadcast, purity.provider, purity.queriedAt], [true, ip.ip, 18, false, true, 'IPPure', '2026-11-11T00:00:01.000Z']);
+      assert.equal(t.controller.diagnostics.history.list().find(row => row.sourceId === source.id && row.name === node.name).purity.lastOk.score, 18);
       // What a new instance on this node is given: language and time zone, both measured.
       const locale = describe(t.controller, source.id, node.name).locale;
       assert.deepEqual([locale.origin, locale.countryCode, locale.timezone, locale.language], ['measured', 'DE', 'Europe/Berlin', 'de-DE']);
@@ -219,6 +223,7 @@ test('a run downloads lists, verifies in batches, saves the target and records t
     assert.deepEqual([again.snapshot().result.imported, after.nodes.length, after.updatedAt], [3, 8, source.updatedAt]);
     // A node no service could place is kept with its country; its time zone stays unknown rather than guessed.
     const unplaced = t.controller.diagnostics.results.get(JSON.stringify([source.id, after.nodes[0].name, 'ip']));
+    assert.equal(t.controller.diagnostics.results.get(JSON.stringify([source.id, after.nodes[0].name, 'purity'])), undefined, 'no purity answer, no purity record');
     assert.deepEqual([unplaced.ok, unplaced.countryCode, unplaced.timezone, unplaced.provider], [true, 'US', '', 'Cloudflare trace']);
     assert.deepEqual([describe(t.controller, source.id, after.nodes[0].name).locale.language, describe(t.controller, source.id, after.nodes[0].name).locale.timezone], ['en-US', '']);
     assert(after.nodes.slice(0, 3).every(node => node.type === 'http'));

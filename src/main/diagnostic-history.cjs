@@ -1,9 +1,9 @@
 "use strict";
-// 节点检测的长期记录：每个节点（节点源 + 名称）的连通性 / 出口 IP 成功次数、总次数和最近结果。
+// 节点检测的长期记录：每个节点（节点源 + 名称）的连通性 / 出口 IP / 纯净度成功次数、总次数和最近结果。
 // 取消的检测和「节点源已更新，请重新检测」不计入。写盘合并为一次，退出时立即写入。
 const fs = require("node:fs"),
   path = require("node:path");
-const KINDS = ["latency", "ip", "speed"],
+const KINDS = ["latency", "ip", "speed", "purity"],
   MAX_NODES = 20000,
   RECENT = 10;
 function pick(r) {
@@ -13,6 +13,16 @@ function pick(r) {
     return { ...base, latencyMs: r.latencyMs, provider: r.provider || "", fallback: !!r.fallback };
   if (r.kind === "speed")
     return { ...base, mbps: r.mbps, bytes: r.bytes, elapsedMs: r.elapsedMs, provider: r.provider || "" };
+  if (r.kind === "purity")
+    return {
+      ...base,
+      ip: r.ip,
+      score: r.score,
+      residential: typeof r.residential === "boolean" ? r.residential : null,
+      broadcast: typeof r.broadcast === "boolean" ? r.broadcast : null,
+      queriedAt: r.queriedAt || r.at,
+      provider: r.provider || "",
+    };
   return {
     ...base,
     ip: r.ip,
@@ -58,6 +68,7 @@ class DiagnosticHistory {
     if (result.ok && result.kind === "latency") brief.ms = result.latencyMs;
     if (result.ok && result.kind === "ip") brief.ip = result.ip;
     if (result.ok && result.kind === "speed") brief.mbps = result.mbps;
+    if (result.ok && result.kind === "purity") brief.score = result.score;
     if (!result.ok) brief.error = String(result.error || "").slice(0, 80);
     s.recent = [...(Array.isArray(s.recent) ? s.recent : []), brief].slice(-RECENT);
     if (result.ok) {

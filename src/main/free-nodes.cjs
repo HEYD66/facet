@@ -199,6 +199,9 @@ class FreeNodes {
           {...base, kind: 'latency', latencyMs: item.latencyMs, provider: PROBE_PROVIDER},
           {...base, kind: 'ip', ip: geo?.ip || item.ip, countryCode: code, country: (code && regionName(code)) || geo?.country || '', region: geo?.region || '', city: geo?.city || '', timezone: geo?.timezone || '', isp: geo?.isp || '', queriedAt: geo?.queriedAt || at, provider: geo?.provider || 'Cloudflare trace'}
         ];
+        // IPPure's verdict, when it gave one, is recorded like a purity check run from the node list.
+        const purity = item.purity;
+        if (purity) rows.push({...base, kind: 'purity', ip: purity.ip, score: purity.score, residential: purity.residential, broadcast: purity.broadcast, queriedAt: purity.queriedAt || at, provider: purity.provider});
         for (const row of rows) {
           const key = JSON.stringify([row.sourceId, row.name, row.kind]);
           results.delete(key);

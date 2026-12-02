@@ -14,6 +14,7 @@ const {Mihomo, configuration, reserveNodePort, retirePort, listenerReady} = requ
 const {parseNodes} = require('./store.cjs');
 const {checkServerIdentity} = require('./safe-http.cjs');
 const {PROVIDERS, normalize} = require('./ip-services.cjs');
+const {purityOf} = require('./ip-purity.cjs');
 
 const BATCH_SIZE = 80;
 const CONCURRENCY = 40;
@@ -130,8 +131,9 @@ async function locate(ask, {providers = PROVIDERS, budgetMs = LOCATE_BUDGET_MS, 
 }
 
 // Reports every candidate it reached a verdict on through onResult(candidate, outcome):
-//   {ok: true, node, ip, countryCode, latencyMs, geo} | {ok: false, reason: 'invalid' | 'failed'}
+//   {ok: true, node, ip, countryCode, latencyMs, geo, purity} | {ok: false, reason: 'invalid' | 'failed'}
 // geo is null or the exit-IP check's fields: {ip, countryCode, country, region, city, timezone, isp, provider, queriedAt}.
+// purity is null or IPPure's verdict on the exit: {ip, score, residential, broadcast, provider, queriedAt}.
 // Candidates left unprobed because done() turned true or the signal aborted are not reported.
 async function verifyBatch(candidates, {binary, root, prepare, signal, onResult, done = () => false, concurrency = CONCURRENCY, probeTimeoutMs = PROBE_TIMEOUT_MS}) {
   const report = (candidate, outcome) => { try { onResult?.(candidate, outcome); } catch {} };
@@ -207,12 +209,16 @@ async function verifyBatch(candidates, {binary, root, prepare, signal, onResult,
         const result = await probe(entry.port, user, probing, probeTimeoutMs);
         if (done()) return;
         // A node that passed stays usable when no service places it; it is then stored with its country only.
-        const geo = await locate((url, timeoutMs) => {
+        const ask = (url, timeoutMs) => {
           const target = new URL(url);
           return request(entry.port, user, target.hostname, target.pathname + target.search, probing, timeoutMs, 65536);
-        });
+        };
+        const geo = await locate(ask);
         if (done()) return;
-        report(entry.candidate, {ok: true, node: entry.node, ...result, geo});
+        // The purity score is extra information as well: without one the node is imported all the same.
+        const purity = await purityOf(ask);
+        if (done()) return;
+        report(entry.candidate, {ok: true, node: entry.node, ...result, geo, purity});
         if (done()) enough.abort();
       } catch { if (!probing.aborted) report(entry.candidate, {ok: false, reason: 'failed'}); }
     });

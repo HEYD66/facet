@@ -41,6 +41,10 @@ function libraryPage() {
   for (const key of librarySelected) if (!rowKeys.has(key)) librarySelected.delete(key);
   syncDiagnosticHistory();
   const latency = (n) => nodeOutcome(n.sid, n.name, "latency").r;
+  const purityScore = (n) => {
+    const r = nodeOutcome(n.sid, n.name, "purity").r;
+    return r?.ok ? r.score : Infinity;
+  };
   const visible = rows.filter((n) => libraryIncludeHints || !n.hint);
   const regionCounts = countBy(visible, (n) => nodeRegion(n.name)),
     protocolCounts = countBy(visible, (n) => String(n.type || "").toLowerCase());
@@ -63,6 +67,7 @@ function libraryPage() {
         (latency(a)?.ok ? latency(a).latencyMs : Infinity) -
         (latency(b)?.ok ? latency(b).latencyMs : Infinity),
     );
+  if (librarySort === "purity") filtered.sort((a, b) => purityScore(a) - purityScore(b));
   if (librarySort === "favorite")
     filtered.sort(
       (a, b) => Number(favoriteExists(b.sid, b.name)) - Number(favoriteExists(a.sid, a.name)),
@@ -78,6 +83,7 @@ function libraryPage() {
  <section class="library-nodes library-node-management"><div class="library-form node-filters"><label class="field"><span>节点源</span><select id="librarySource">${sources.length > 1 ? `<option value="${LIBRARY_ALL}" ${all ? "selected" : ""}>全部节点源（${sources.length}）</option>` : ""}${sources.map((s) => `<option value="${s.id}" ${s.id === librarySource ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label><label class="field"><span>搜索节点</span><input id="librarySearch" value="${esc(librarySearch)}" placeholder="名称 / 协议"></label></div><div class="library-controls"><label>并发 <select id="libraryConcurrency">${[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => `<option ${n === libraryConcurrency ? "selected" : ""}>${n}</option>`).join("")}</select></label><label>排序 <select id="librarySort">${[
    ["original", "订阅顺序"],
    ["latency", "延迟升序"],
+   ["purity", "纯净度升序"],
    ["favorite", "收藏优先"],
    ["name", "节点名称"],
  ]
@@ -99,7 +105,7 @@ function libraryPage() {
    [10, "≥10 次"],
  ]
    .map(([v, l]) => `<option value="${v}" ${v === libraryMinSuccess ? "selected" : ""}>${l}</option>`)
-   .join("")}</select></label><label class="check-label"><input type="checkbox" id="libraryIncludeHints" ${libraryIncludeHints ? "checked" : ""}> 显示疑似订阅提示</label>${help("独立模式下检测使用独立临时内核；共享模式下检测复用节点端口。检测结束不影响其他使用者，无直连回退。延迟为访问 Cloudflare 的 HTTPS 首响应耗时，不是 ICMP Ping。IP 与地区来自 IP.SB 及备用服务，地区仅供参考。延迟柱条越短越快：≤300 ms 为绿色，301–800 ms 为黄色，超过 800 ms 为红色；柱长统一按 1000 ms 显示，超出则封顶，毫秒数保留。下载测速每次约 5 MB。结果显示在对应节点行，悬停可查看地区、错误原因和检测时间。", "检测说明")}</div><div id="nodePortService" class="node-port-service"></div>${nodeChipsHTML(visible.length, regionCounts, protocolCounts)}<div class="subscription-actions node-batch"><button class="btn tiny" data-lib="batch-latency">${icon("bolt")}批量连通性 / 延迟</button><button class="btn tiny" data-lib="batch-ip">${icon("globe")}批量出口 IP</button><button class="btn tiny" data-lib="assign-many" ${librarySelected.size ? "" : "disabled"} title="把已选节点分别分配给多个实例">分配给多个实例…</button><button class="btn ghost danger tiny" data-lib="delete-selected" ${librarySelected.size ? "" : "disabled"}>删除已选</button><span class="actions-note selection-count">已选 <span id="librarySelectionCount">${librarySelected.size}</span> · 共 ${filtered.length} 个节点</span></div><div class="library-table"><table class="logs-table compact-node-table"><thead><tr><th class="col-check"><input type="checkbox" id="librarySelectAll" aria-label="全选本页节点" title="全选 / 取消全选本页节点"></th><th>节点 / 协议</th><th>连通性 / 延迟</th><th>出口 IP</th><th>下载速度</th><th class="col-actions">操作</th></tr></thead><tbody>${nodes.map((n) => `<tr data-hint="${!!n.hint}" data-source="${n.sid}"><td><input type="checkbox" data-library-node="${esc(n.name)}" ${n.hint ? "disabled" : ""} ${librarySelected.has(libKey(n.sid, n.name)) ? "checked" : ""} aria-label="选择 ${esc(n.name)}"></td><td class="node-identity"><div class="node-heading"><button class="node-favorite" data-lib="favorite" data-node="${esc(n.name)}" title="${favoriteExists(n.sid, n.name) ? "取消收藏" : "收藏节点"}" ${n.hint ? "disabled" : ""}>${favoriteExists(n.sid, n.name) ? "★" : "☆"}</button>${all ? nodeSourceMark(sources.find((s) => s.id === n.sid)) : ""}<span class="node-name" title="${esc(n.name)}">${esc(n.name)}</span><small class="node-protocol">${esc(n.type)}</small></div><span class="node-metadata"><small class="node-origin" title="${esc(sources.find(s=>s.id===n.sid)?.name||'来源不可用')}">来源：${esc(sources.find(s=>s.id===n.sid)?.name||'来源不可用')}</small><small class="node-port" data-port-node="${esc(n.name)}"></small><small class="node-stat" data-stat-node="${esc(n.name)}"></small></span></td>${["latency", "ip", "speed"].map((kind) => `<td class="node-result" data-result-node="${esc(n.name)}" data-result-kind="${kind}">—</td>`).join("")}<td class="col-actions"><div class="row-actions"><button class="btn tiny" data-lib="assign" data-node="${esc(n.name)}" ${n.hint ? "disabled" : ""}>分配</button><details class="row-menu"><summary class="icon-btn" title="更多操作" aria-label="${esc(n.name)} 的更多操作">${icon("more")}</summary><div class="menu"><button class="menu-item" data-lib="latency" data-node="${esc(n.name)}">${icon("bolt")}连通性检测</button><button class="menu-item" data-lib="ip" data-node="${esc(n.name)}">${icon("globe")}查询出口 IP</button><button class="menu-item" data-lib="speed" data-node="${esc(n.name)}">${icon("download")}下载测速（约 5 MB）</button><hr><button class="menu-item" data-lib="copy-node-http" data-node="${esc(n.name)}">复制 HTTP 代理地址</button><button class="menu-item" data-lib="copy-node-socks" data-node="${esc(n.name)}">复制 SOCKS5 代理地址</button><hr><button class="menu-item danger" data-lib="delete-node" data-node="${esc(n.name)}">${icon("trash")}删除节点</button></div></details></div></td></tr>`).join("") || '<tr><td colspan="6" class="empty-list">没有匹配节点</td></tr>'}</tbody></table></div><div class="subscription-actions pager"><button class="btn tiny ghost" data-lib="prev" ${libraryPageIndex === 0 ? "disabled" : ""}>上一页</button><span>${libraryPageIndex + 1} / ${pages}</span><button class="btn tiny ghost" data-lib="next" ${libraryPageIndex + 1 >= pages ? "disabled" : ""}>下一页</button></div></section></section>`;
+   .join("")}</select></label><label class="check-label"><input type="checkbox" id="libraryIncludeHints" ${libraryIncludeHints ? "checked" : ""}> 显示疑似订阅提示</label>${help("独立模式下检测使用独立临时内核；共享模式下检测复用节点端口。检测结束不影响其他使用者，无直连回退。延迟为访问 Cloudflare 的 HTTPS 首响应耗时，不是 ICMP Ping。IP 与地区来自 IP.SB 及备用服务，地区仅供参考。延迟柱条越短越快：≤300 ms 为绿色，301–800 ms 为黄色，超过 800 ms 为红色；柱长统一按 1000 ms 显示，超出则封顶，毫秒数保留。下载测速每次约 5 MB。纯净度是通过节点向 IPPure 查到的 IPPure 系数，越低越纯净：不超过 25% 为绿色，26%–50% 为黄色，超过 50% 为红色；同时标出住宅或机房、原生或广播。千面只转述 IPPure 的结论，不自己计算。结果显示在对应节点行，悬停可查看地区、错误原因和检测时间。", "检测说明")}</div><div id="nodePortService" class="node-port-service"></div>${nodeChipsHTML(visible.length, regionCounts, protocolCounts)}<div class="subscription-actions node-batch"><button class="btn tiny" data-lib="batch-latency">${icon("bolt")}批量连通性 / 延迟</button><button class="btn tiny" data-lib="batch-ip">${icon("globe")}批量出口 IP</button><button class="btn tiny" data-lib="batch-purity" title="通过节点向 IPPure 查询出口 IP 的纯净度">${icon("shield")}批量纯净度</button><button class="btn tiny" data-lib="assign-many" ${librarySelected.size ? "" : "disabled"} title="把已选节点分别分配给多个实例">分配给多个实例…</button><button class="btn ghost danger tiny" data-lib="delete-selected" ${librarySelected.size ? "" : "disabled"}>删除已选</button><span class="actions-note selection-count">已选 <span id="librarySelectionCount">${librarySelected.size}</span> · 共 ${filtered.length} 个节点</span></div><div class="library-table"><table class="logs-table compact-node-table"><thead><tr><th class="col-check"><input type="checkbox" id="librarySelectAll" aria-label="全选本页节点" title="全选 / 取消全选本页节点"></th><th>节点 / 协议</th><th>连通性 / 延迟</th><th>出口 IP</th><th title="IPPure 系数，越低越纯净">纯净度</th><th>下载速度</th><th class="col-actions">操作</th></tr></thead><tbody>${nodes.map((n) => `<tr data-hint="${!!n.hint}" data-source="${n.sid}"><td><input type="checkbox" data-library-node="${esc(n.name)}" ${n.hint ? "disabled" : ""} ${librarySelected.has(libKey(n.sid, n.name)) ? "checked" : ""} aria-label="选择 ${esc(n.name)}"></td><td class="node-identity"><div class="node-heading"><button class="node-favorite" data-lib="favorite" data-node="${esc(n.name)}" title="${favoriteExists(n.sid, n.name) ? "取消收藏" : "收藏节点"}" ${n.hint ? "disabled" : ""}>${favoriteExists(n.sid, n.name) ? "★" : "☆"}</button>${all ? nodeSourceMark(sources.find((s) => s.id === n.sid)) : ""}<span class="node-name" title="${esc(n.name)}">${esc(n.name)}</span><small class="node-protocol">${esc(n.type)}</small></div><span class="node-metadata"><small class="node-origin" title="${esc(sources.find(s=>s.id===n.sid)?.name||'来源不可用')}">来源：${esc(sources.find(s=>s.id===n.sid)?.name||'来源不可用')}</small><small class="node-port" data-port-node="${esc(n.name)}"></small><small class="node-stat" data-stat-node="${esc(n.name)}"></small></span></td>${["latency", "ip", "purity", "speed"].map((kind) => `<td class="node-result" data-result-node="${esc(n.name)}" data-result-kind="${kind}">—</td>`).join("")}<td class="col-actions"><div class="row-actions"><button class="btn tiny" data-lib="assign" data-node="${esc(n.name)}" ${n.hint ? "disabled" : ""}>分配</button><details class="row-menu"><summary class="icon-btn" title="更多操作" aria-label="${esc(n.name)} 的更多操作">${icon("more")}</summary><div class="menu"><button class="menu-item" data-lib="latency" data-node="${esc(n.name)}">${icon("bolt")}连通性检测</button><button class="menu-item" data-lib="ip" data-node="${esc(n.name)}">${icon("globe")}查询出口 IP</button><button class="menu-item" data-lib="purity" data-node="${esc(n.name)}">${icon("shield")}查询纯净度</button><button class="menu-item" data-lib="speed" data-node="${esc(n.name)}">${icon("download")}下载测速（约 5 MB）</button><hr><button class="menu-item" data-lib="copy-node-http" data-node="${esc(n.name)}">复制 HTTP 代理地址</button><button class="menu-item" data-lib="copy-node-socks" data-node="${esc(n.name)}">复制 SOCKS5 代理地址</button><hr><button class="menu-item danger" data-lib="delete-node" data-node="${esc(n.name)}">${icon("trash")}删除节点</button></div></details></div></td></tr>`).join("") || '<tr><td colspan="7" class="empty-list">没有匹配节点</td></tr>'}</tbody></table></div><div class="subscription-actions pager"><button class="btn tiny ghost" data-lib="prev" ${libraryPageIndex === 0 ? "disabled" : ""}>上一页</button><span>${libraryPageIndex + 1} / ${pages}</span><button class="btn tiny ghost" data-lib="next" ${libraryPageIndex + 1 >= pages ? "disabled" : ""}>下一页</button></div></section></section>`;
   renderDiagnostics();
   const table = $("#content .library-table");
   table.dataset.libraryView = tableView;
@@ -164,11 +170,11 @@ function renderDiagnostics() {
   const bar = $("#libraryTaskbar");
   if (bar)
     bar.innerHTML = job
-      ? `<div><strong>${job.cancelling ? "正在取消检测…" : "正在检测：" + esc(job.name)}</strong><small>${job.done} / ${job.total} · 并发 ${job.concurrency || 1} · ${esc({ latency: "连通性 / 延迟", ip: "出口 IP", speed: "下载测速" }[job.kind])}</small></div><button class="btn danger tiny" data-lib="cancel-test" ${job.cancelling ? "disabled" : ""}>取消检测</button>`
+      ? `<div><strong>${job.cancelling ? "正在取消检测…" : "正在检测：" + esc(job.name)}</strong><small>${job.done} / ${job.total} · 并发 ${job.concurrency || 1} · ${esc({ latency: "连通性 / 延迟", ip: "出口 IP", speed: "下载测速", purity: "纯净度" }[job.kind])}</small></div><button class="btn danger tiny" data-lib="cancel-test" ${job.cancelling ? "disabled" : ""}>取消检测</button>`
       : diagnosticSummaryHTML(d.lastJob);
   document
     .querySelectorAll(
-      '[data-lib="latency"],[data-lib="ip"],[data-lib="speed"],[data-lib="batch-latency"],[data-lib="batch-ip"]',
+      '[data-lib="latency"],[data-lib="ip"],[data-lib="purity"],[data-lib="speed"],[data-lib="batch-latency"],[data-lib="batch-ip"],[data-lib="batch-purity"]',
     )
     .forEach((b) => (b.disabled = !!job || b.closest("tr")?.dataset.hint === "true"));
   document.querySelectorAll("[data-stat-node]").forEach((el) => {
@@ -201,7 +207,8 @@ function renderDiagnostics() {
               ? "untested"
               : "failure"
           : "untested") +
-      (saved && !running ? " saved" : "");
+      (saved && !running ? " saved" : "") +
+      (kind === "purity" && r?.ok && !running ? " purity-" + purityLevel(r.score) : "");
     let text = "—",
       detail = "尚未检测";
     if (r) {
@@ -213,6 +220,8 @@ function renderDiagnostics() {
         (r.ok
           ? r.kind === "ip"
             ? [r.country, r.region, r.city, r.isp].filter(Boolean).join(" / ")
+            : r.kind === "purity"
+              ? purityDetail(r)
             : r.kind === "speed"
               ? `${(r.bytes / 1000000).toFixed(1)} MB / ${(r.elapsedMs / 1000).toFixed(2)} 秒`
               : "可连接"
@@ -223,7 +232,9 @@ function renderDiagnostics() {
           ? r.latencyMs + " ms"
           : kind === "ip"
             ? r.ip
-            : r.mbps + " Mbps"
+            : kind === "purity"
+              ? purityText(r)
+              : r.mbps + " Mbps"
         : diagnosticFailureLabel(r.error);
     }
     if (queued?.state === "queued") {
@@ -380,7 +391,7 @@ document.addEventListener("click", async (event) => {
       openAssignDialog(sourceId, button.dataset.node);
       return;
     }
-    if (["latency", "ip", "speed", "batch-latency", "batch-ip"].includes(action)) {
+    if (["latency", "ip", "purity", "speed", "batch-latency", "batch-ip", "batch-purity"].includes(action)) {
       if (state.diagnostics?.job) throw Error("已有检测任务，请等待或取消");
       const items = action.startsWith("batch") ? selectedItems() : [{ sourceId, name: button.dataset.node }];
       if (!items.length || items.length > 100) throw Error("请选择 1–100 个节点");
@@ -591,7 +602,7 @@ function confirmDiagnostic(kind, items) {
   }
   libraryConfirm(
     "开始代理检测？",
-    `通过 ${items.length} 个节点访问 ${kind === "ip" ? "IP.SB 优先，GeoJS / ipapi.co / ipwho.is 备用查询出口 IP" : "Cloudflare 检测服务"}。服务可看到代理出口IP。${kind === "speed" ? "手动测速下载约5MB并消耗订阅流量。" : `最多${libraryConcurrency}路并发（可在「并发」中调整，上限16），可取消；连通性失败最多尝试一个备用目标。`}不改变实例网络配置。`,
+    `通过 ${items.length} 个节点访问 ${kind === "ip" ? "IP.SB 优先，GeoJS / ipapi.co / ipwho.is 备用查询出口 IP" : kind === "purity" ? "IPPure 查询出口 IP 的纯净度" : "Cloudflare 检测服务"}。服务可看到代理出口IP。${kind === "speed" ? "手动测速下载约5MB并消耗订阅流量。" : `最多${libraryConcurrency}路并发（可在「并发」中调整，上限16），可取消；连通性失败最多尝试一个备用目标。`}不改变实例网络配置。`,
     "diagnostic-start",
     payload,
   );
@@ -610,13 +621,15 @@ function showDiagnosticDetail(sourceId, name, kind) {
   const { r, saved } = nodeOutcome(sourceId, name, kind);
   if (!r) return;
   openModal("result-detail");
-  $("#modalTitle").textContent = name + " · " + { latency: "连通性", ip: "出口IP", speed: "测速" }[kind];
+  $("#modalTitle").textContent = name + " · " + { latency: "连通性", ip: "出口IP", speed: "测速", purity: "纯净度" }[kind];
   $("#modal .description").textContent = [
     new Date(r.at).toLocaleString(),
     r.provider,
     r.ok
       ? kind === "ip"
         ? [r.ip, r.country, r.region, r.city].filter(Boolean).join(" / ")
+        : kind === "purity"
+          ? purityDetail(r)
         : kind === "latency"
           ? r.latencyMs + " ms"
           : r.mbps + " Mbps"
@@ -631,7 +644,7 @@ function showDiagnosticDetail(sourceId, name, kind) {
       `<div class="trend-detail">${kind === "latency" ? connectivityBars(recent.slice().reverse(), 400, 64, true) : ""}<ol class="trend-list" aria-label="最近 ${recent.length} 次检测">${recent
         .map(
           (e) =>
-            `<li><time>${esc(new Date(e.at).toLocaleString())}</time><b class="${e.ok ? "ok" : "bad"}">${esc(e.ok ? (kind === "latency" ? e.ms + " ms" : e.ip || "成功") : diagnosticFailureLabel(e.error || "失败"))}</b></li>`,
+            `<li><time>${esc(new Date(e.at).toLocaleString())}</time><b class="${e.ok ? "ok" : "bad"}">${esc(e.ok ? (kind === "latency" ? e.ms + " ms" : kind === "purity" && Number.isFinite(e.score) ? e.score + "%" : e.ip || "成功") : diagnosticFailureLabel(e.error || "失败"))}</b></li>`,
         )
         .join("")}</ol></div>`,
     );
@@ -666,7 +679,7 @@ function syncDiagnosticHistory() {
       diagHistoryLoading = false;
       if(view==='environment'){renderInstanceNodeActions();return;}
       if (view !== "proxies" || !$("#libraryTaskbar")) return;
-      const dependent = libraryMinSuccess > 0 || libraryOnly === "available" || librarySort === "latency";
+      const dependent = libraryMinSuccess > 0 || libraryOnly === "available" || librarySort === "latency" || librarySort === "purity";
       if (dependent && !document.activeElement?.matches?.("input,textarea,select")) libraryPage();
       else renderDiagnostics();
     });
@@ -686,6 +699,22 @@ function nodeOutcome(sourceId, name, kind) {
     last = kind === "latency" ? h?.last : h?.lastOk || h?.last;
   if (last) return { r: { ...last, sourceId, name, kind, saved: true }, saved: true };
   return { r: live || null, saved: false };
+}
+// 纯净度：IPPure 系数越低越纯净。分档只决定颜色：不超过 25% 绿色，26%–50% 黄色，超过 50% 红色。
+function purityLevel(score) {
+  return score <= 25 ? "good" : score <= 50 ? "fair" : "bad";
+}
+function purityTags(r) {
+  return [
+    r.residential === true ? "住宅" : r.residential === false ? "机房" : "",
+    r.broadcast === true ? "广播" : r.broadcast === false ? "原生" : "",
+  ].filter(Boolean);
+}
+function purityText(r) {
+  return [r.score + "%", ...purityTags(r)].join(" · ");
+}
+function purityDetail(r) {
+  return ["IPPure 系数 " + r.score + "%（越低越纯净）", ...purityTags(r).map((tag) => tag + " IP"), r.ip].filter(Boolean).join(" / ");
 }
 function nodeStats(sourceId, name) {
   const h = nodeHistory(sourceId, name) || {},

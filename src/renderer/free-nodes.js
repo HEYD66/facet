@@ -31,7 +31,7 @@ function openFreeNodes() {
   const job = state.freeNodes, kinds = job?.kinds || ['plain', 'encrypted'];
   modal.freeNodes = { starting: false, sources: '' };
   $('#modal').classList.add('proxy-entry-modal');
-  $('#modal').innerHTML = `<div class="modal-head"><div><h2 id="modalTitle">获取免费节点</h2><p class="actions-note">从公开列表下载候选节点，逐个通过内置 Mihomo 访问 HTTPS 并取得出口 IP，验证通过的才导入“免费节点”源。</p></div><button class="icon-btn" data-action="modal-close" aria-label="关闭">×</button></div>
+  $('#modal').innerHTML = `<div class="modal-head"><div><h2 id="modalTitle">获取免费节点</h2><p class="actions-note">从公开列表下载候选节点，逐个通过内置 Mihomo 访问 HTTPS 并取得出口 IP，验证通过的才导入“免费节点”源。通过的节点会顺带向 IPPure 查一次纯净度，查不到不影响导入。</p></div><button class="icon-btn" data-action="modal-close" aria-label="关闭">×</button></div>
   <p class="guide">免费节点由身份不明的第三方运营，存活时间短，速度和稳定性没有保证。公开 HTTP / SOCKS5 代理不加密，对方能看到并改动未加密的流量。请不要用免费节点登录重要账号。</p>
   <form id="freeNodesForm"><span class="entry-label">节点类型</span><div class="free-nodes-kinds"><label><input type="checkbox" id="freeNodesPlain" ${kinds.includes('plain') ? 'checked' : ''}> 公开 HTTP / SOCKS5 代理</label><label><input type="checkbox" id="freeNodesEncrypted" ${kinds.includes('encrypted') ? 'checked' : ''}> 加密协议节点（SS、VMess、VLESS、Trojan 等）</label></div>
   <div class="proxy-field-grid"><label class="field"><span>要找到的节点数（1–500）</span><input id="freeNodesTarget" inputmode="numeric" maxlength="3" autocomplete="off" value="${esc(job?.target || 30)}"></label><label class="field"><span>最多验证的候选数（1–2000）</span><input id="freeNodesLimit" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(job?.limit || 400)}"></label></div>

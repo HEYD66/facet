@@ -13,12 +13,12 @@ function buildDiagnosticBundle(snapshot, events, runtime, now = new Date(), deta
   const traces=(network.rows||[]).slice(-300).map(row=>({...fields(row),id:text(row.id),startedAt:text(row.startedAt),endedAt:row.endedAt?text(row.endedAt):null,stepsDropped:Math.max(0,Number(row.stepsDropped)||0),steps:(row.steps||[]).slice(-160).map(step=>({...fields(step),time:text(step.time)}))}));
   const measurement=row=>{
     const result={};for(const key of ['taskId','sourceId','instanceId','kind','at','error','provider','country','countryCode','region','city','isp','timezone','queriedAt'])if(row[key]!=null)result[key]=text(row[key]);
-    for(const key of ['latencyMs','ms','bytes','elapsedMs','mbps'])if(Number.isFinite(row[key]))result[key]=row[key];
-    for(const key of ['ok','fallback'])if(typeof row[key]==='boolean')result[key]=row[key];if(net.isIP(row.ip))result.ip=row.ip;return result;
+    for(const key of ['latencyMs','ms','bytes','elapsedMs','mbps','score'])if(Number.isFinite(row[key]))result[key]=row[key];
+    for(const key of ['ok','fallback','residential','broadcast'])if(typeof row[key]==='boolean')result[key]=row[key];if(net.isIP(row.ip))result.ip=row.ip;return result;
   };
   const history=[...(details.history||[])].sort((a,b)=>String(a.at||'').localeCompare(String(b.at||''))).slice(-1000).map(row=>{
     const value={sourceId:text(row.sourceId),name:text(row.name),at:text(row.at)};
-    for(const kind of ['latency','ip','speed'])if(row[kind]){const stat=row[kind];value[kind]={ok:Number.isSafeInteger(stat.ok)?stat.ok:0,total:Number.isSafeInteger(stat.total)?stat.total:0,last:measurement(stat.last||{}),lastOk:measurement(stat.lastOk||{}),recent:(stat.recent||[]).slice(-10).map(measurement)};}return value;
+    for(const kind of ['latency','ip','speed','purity'])if(row[kind]){const stat=row[kind];value[kind]={ok:Number.isSafeInteger(stat.ok)?stat.ok:0,total:Number.isSafeInteger(stat.total)?stat.total:0,last:measurement(stat.last||{}),lastOk:measurement(stat.lastOk||{}),recent:(stat.recent||[]).slice(-10).map(measurement)};}return value;
   });
   const issues=traces.filter(row=>['failed','timeout','interrupted'].includes(row.result)||row.steps.some(step=>step.code||step.errorNumber)).map(row=>{
     const error=[...row.steps].reverse().find(step=>step.code||step.errorNumber)||row.steps.at(-1)||{};
