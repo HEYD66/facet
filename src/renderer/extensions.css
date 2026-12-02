@@ -143,3 +143,16 @@
 .ext-kv dd{margin:0;min-width:0;word-break:break-all}
 .ext-tag{display:inline-block;margin:0 4px 4px 0;padding:1px 8px;border:1px solid var(--line);border-radius:999px;background:var(--panel2);font-size:11px}
 @media(max-width:1100px){.ext-detail-head{flex-wrap:wrap}.ext-detail-head .subscription-actions{width:100%;justify-content:flex-start}}
+
+/* 内置扩展专区 */
+.ext-builtin-section{margin:6px 0 18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+.ext-builtin-section .ext-grid-title{margin:0 0 10px}
+.ext-builtin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.ext-builtin-card{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.ext-builtin-main{display:flex;gap:12px;align-items:flex-start}
+.ext-builtin-text{min-width:0;flex:1}
+.ext-builtin-text h5{margin:0 0 4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px}
+.ext-builtin-text p{margin:0;font-size:12px;color:var(--muted);line-height:1.45}
+.ext-builtin-tag{font-size:10px;padding:1px 6px;border-radius:999px;background:var(--accent-weak);color:var(--accent-text,var(--text));font-weight:500}
+.ext-builtin-foot{display:flex;align-items:center;gap:8px;justify-content:flex-end;margin-top:auto;padding-top:6px;border-top:1px solid var(--line)}
+.ext-builtin-status{margin-right:auto;font-size:11px;color:var(--green);font-weight:500}

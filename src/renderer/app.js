@@ -9,7 +9,8 @@ const localOpen=new Set(),pendingAutoStart=new Set();
 let renderedTabId=null,renderedBrowserTab=null;
 const globalViews=['overview','grid','global','settings','proxies','favorites','global-logs','runtime-output','extensions'];
 const current=()=>state.instances.find(x=>x.id===activeId);
-const runningTabs=()=>state.instances.filter(x=>x.status==='running');
+function orderedInstances(){const list=state.instances||[],order=state.instanceManagement?.order;if(!Array.isArray(order)||!order.length)return list;const byId=new Map(list.map(x=>[x.id,x])),out=[],seen=new Set();for(const id of order){const row=byId.get(id);if(row&&!seen.has(id)){out.push(row);seen.add(id);}}for(const row of list)if(!seen.has(row.id))out.push(row);return out;}
+const runningTabs=()=>orderedInstances().filter(x=>x.status==='running');
 const statusText=x=>({running:'运行中',starting:'启动中',stopped:'已停止',error:'异常'}[x.status]||'已停止');
 const networkText=x=>x.network.mode==='direct'?'本机 IP 直连':('Mihomo · '+(x.network.nodeName||'未选择节点'));
 function currentNodeIP(x){if(x?.network?.mode!=='mihomo')return null;const name=x.network.nodeName,key=x.nodeDiagnosticKeys?.[name],own=key?nodeOutcome(key,name,'ip').r:null;if(own)return own.ok?own:null;const assignment=x.assignment||{};if(!assignment.sourceId||assignment.name!==name||assignment.status!=='配置已同步')return null;return state.diagnostics?.results?.find(r=>r.kind==='ip'&&r.ok&&r.sourceId===assignment.sourceId&&r.name===name)||null;}
@@ -37,7 +38,7 @@ function render(force=false){
  setHTML($('#headerSummary'),`<i class="dot running"></i><b>${state.instances.filter(i=>i.status==='running').length}</b> 运行 · ${state.instances.length} 实例`);
  setHTML($('#newTab'),icon('plus'));setHTML($('#allTabs'),icon('grid'));
  const tabsEl=$('#tabs'),tabScrollLeft=tabsEl.scrollLeft,selectedTabId=global?null:activeId,tabChanged=selectedTabId!==renderedTabId;renderedTabId=selectedTabId;
- const tabsHTML=runningTabs().map(i=>`<div class="tab ${i.id===activeId&&!global?'active':''}"><button class="tab-select" role="tab" aria-selected="${i.id===activeId&&!global}" data-tab="${i.id}" title="${esc(i.name)} · ${esc(networkText(i))}"><i class="dot ${i.status}"></i><span class="tab-name">${esc(i.name)}</span>${i.proxyAlert&&i.status==='running'?`<b class="tab-alert" title="${esc('代理可能已断开：'+i.proxyAlert)}" aria-label="代理可能已断开">!</b>`:''}</button>${volButton(i,'tab-vol')}<button class="icon-btn tab-close" data-close="${i.id}" title="停止并关闭 ${esc(i.name)}" aria-label="停止并关闭 ${esc(i.name)}">×</button></div>`).join('')||'<span class="actions-note">暂无运行中的实例；从实例管理启动，或点 + 新建</span>';
+ const tabsHTML=runningTabs().map(i=>`<div class="tab ${i.id===activeId&&!global?'active':''}" draggable="true" data-tab-id="${esc(i.id)}"><button class="tab-select" role="tab" aria-selected="${i.id===activeId&&!global}" data-tab="${i.id}" title="${esc(i.name)} · ${esc(networkText(i))} · 拖动可调整顺序"><i class="dot ${i.status}"></i><span class="tab-name">${esc(i.name)}</span>${i.proxyAlert&&i.status==='running'?`<b class="tab-alert" title="${esc('代理可能已断开：'+i.proxyAlert)}" aria-label="代理可能已断开">!</b>`:''}</button>${volButton(i,'tab-vol')}<button class="icon-btn tab-close" data-close="${i.id}" title="停止并关闭 ${esc(i.name)}" aria-label="停止并关闭 ${esc(i.name)}">×</button></div>`).join('')||'<span class="actions-note">暂无运行中的实例；从实例管理启动，或点 + 新建</span>';
  if(setHTML(tabsEl,tabsHTML)){tabsEl.scrollLeft=tabScrollLeft;updateTabScroller();}
  if(tabChanged&&selectedTabId)requestAnimationFrame(()=>revealTab(selectedTabId));else updateTabScroller();
  const running=x?.status==='running',toggleLabel=running?'停止当前实例':'启动当前实例';

@@ -60,6 +60,15 @@ function extensionDetailHTML(row){
 function extensionGridHTML(rows){const q=extensionQuery.trim().toLowerCase(),shown=q?rows.filter(r=>[r.name,r.description,r.chromeId,r.version].join(' ').toLowerCase().includes(q)):rows;
  return shown.map(extensionCard).join('')||(rows.length?`<div class="empty-list">没有匹配「${esc(extensionQuery.trim())}」的扩展。</div>`:'<div class="empty-list">尚未导入扩展。选择「导入 ZIP」，或点「导入解压扩展」选择包含 manifest.json 的文件夹，导入后在卡片上选择要启用的实例。</div>');}
 function positionExtensionPop(){const pop=document.querySelector('.ext-pop');if(!pop)return;pop.classList.remove('up');const r=pop.getBoundingClientRect(),card=pop.closest('.ext-card').getBoundingClientRect(),host=$('#content').getBoundingClientRect();if(r.bottom>host.bottom-4&&card.top-host.top>r.height+8)pop.classList.add('up');}
+function extensionBuiltinSectionHTML(){
+ const list=state.builtinExtensions||[];
+ if(!list.length)return '';
+ const cards=list.map(b=>`<article class="ext-builtin-card" data-builtin-id="${esc(b.id)}">
+  <div class="ext-builtin-main">${extensionIconHTML(b,'ext-icon')}<div class="ext-builtin-text"><h5><span>${esc(b.name)}</span><span class="ext-version">${esc(b.version)}</span><span class="ext-builtin-tag">${esc(b.tag)}</span></h5><p>${esc(b.description)}</p></div></div>
+  <div class="ext-builtin-foot">${b.installed?`<span class="ext-builtin-status">${b.needsRepair?'文件需修复':'已安装'}</span><button class="btn tiny" data-extension="detail" data-extension-id="${esc(b.installedId)}" ${extensionBusy?'disabled':''}>管理 / 启用</button><button class="btn subtle tiny" data-extension="install-builtin" data-builtin-id="${esc(b.id)}" ${extensionBusy?'disabled':''}>${b.needsRepair?'修复安装':'恢复 / 更新适配版'}</button>`:`<button class="btn primary tiny" data-extension="install-builtin" data-builtin-id="${esc(b.id)}" ${extensionBusy?'disabled':''}>一键安装</button>`}</div>
+ </article>`).join('');
+ return `<section class="ext-builtin-section" aria-label="内置扩展"><h4 class="ext-grid-title">内置扩展（已适配千面） <small>${list.length}</small></h4><div class="ext-builtin-grid">${cards}</div></section>`;
+}
 function extensionPage(){
  pruneExtensionPending();
  const rows=state.extensions||[],focus=document.activeElement,searching=focus?.id==='extSearch',caret=searching?[focus.selectionStart,focus.selectionEnd]:null,key=focus?.dataset?.extension?[focus.dataset.extension,focus.dataset.extensionId||'',focus.dataset.instanceId||'',focus.dataset.kind||'']:null;
@@ -68,6 +77,7 @@ function extensionPage(){
  const detail=extensionDetailId&&rows.find(r=>r.id===extensionDetailId);
  $('#content').innerHTML=`<section class="settings-card extension-center">${detail?extensionDetailHTML(detail):`<div class="ext-center-bar"><label class="ext-search">${icon('search')}<input id="extSearch" type="search" placeholder="搜索扩展程序" value="${esc(extensionQuery)}" aria-label="搜索扩展程序" autocomplete="off"></label><span class="ext-bar-gap"></span><button class="btn" data-extension="refresh-all" ${extensionBusy||!rows.length?'disabled':''} title="从各扩展的原文件夹或 ZIP 重新读取，有新版本时一次确认">${icon('refresh')} 全部更新</button><button class="btn primary" data-extension="import" ${extensionBusy?'disabled':''}>${icon('plus')} 导入解压扩展</button><button class="btn" data-extension="import-zip" ${extensionBusy?'disabled':''}>导入 ZIP</button></div>
   <p class="ext-center-note">默认启用仅影响之后新建的实例，不改变已有实例。按实例启用：每个实例独立存储、沿用该实例的网络；启用或停用后自动恢复原先运行的实例，停止的实例保持停止；未保存的网页输入可能丢失。仅支持部分 Chrome 扩展 API，不支持商店和 CRX 直装。</p>
+  ${extensionBuiltinSectionHTML()}
   <h4 class="ext-grid-title">所有扩展程序 <small>${rows.length}</small></h4><div class="ext-grid" id="extGrid">${extensionGridHTML(rows)}</div><p class="actions-note">只安装可信来源。扩展可读取或修改其权限范围内的网页；停用会重新加载网页以清除残留内容脚本，扩展已保存的数据会保留。</p>`}</section>`;
  positionExtensionPop();
  if(searching){const s=$('#extSearch');if(s){s.focus({preventScroll:true});try{s.setSelectionRange(...caret);}catch{}}}
@@ -151,6 +161,11 @@ document.addEventListener('click',async e=>{
   try{state=await request('snapshot');}catch{}
   extensionBusy=false;const parts=[failed.length?'部分实例未能保存：'+failed.join('；'):`已保存「${row.name}」的启用范围`];if(restarted.length)parts.push('已恢复运行：'+restarted.join('、'));if(restartFailed.length)parts.push('恢复运行失败：'+restartFailed.map(x=>x.name+'：'+x.error).join('；')+'，请排查后手动启动');toast(parts.join('；'));if(view==='extensions')extensionPage();else render(true);return;
  }
+ if(action==='install-builtin'){const builtinId=b.dataset.builtinId;if(!builtinId)return;extensionBusy=true;extensionPage();
+  try{const r=await request('extension-install-builtin',{builtinId});state=await request('snapshot');const parts=[r?.updated?`已更新内置扩展「${r.name}」(${r.version})`:`已安装内置扩展「${r?.name||builtinId}」(${r?.version||''})，可在下方选择实例启用`];if(r?.restarted?.length)parts.push('已自动重启：'+r.restarted.join('、'));if(r?.restartFailed?.length)parts.push('重启失败：'+r.restartFailed.map(x=>x.name+'：'+x.error).join('；'));toast(parts.join('；'));}
+  catch(err){toast(err.message);}
+  finally{extensionBusy=false;extensionPage();}
+  return;}
  if(action==='reveal'&&row){try{await request('extension-reveal',{extensionId:row.id});}catch(err){toast(err.message);}return;}
  if(action==='refresh-all'){extensionBusy=true;extensionPopFor=null;extensionPage();
   try{const r=await request('extension-refresh-all');if(r&&!r.cancelled){const parts=[r.updated?.length?'已更新 '+r.updated.map(u=>`${u.name} ${u.from} → ${u.version}`).join('、'):'没有发现新版本'];if(r.restarted?.length)parts.push(`已重启 ${r.restarted.join('、')}`);if(r.restartFailed?.length)parts.push('重启失败：'+r.restartFailed.map(x=>x.name+'：'+x.error).join('；'));if(r.noSource?.length)parts.push(`${r.noSource.join('、')} 未记录来源，请在卡片上单独刷新`);if(r.failed?.length)parts.push('读取失败：'+r.failed.join('；'));toast(parts.join('；'));}state=await request('snapshot');}

@@ -1,0 +1,13 @@
+Linguist browser extension
+Upstream: https://github.com/translate-tools/linguist
+Version: 7.1.0 (tag v7.1.0, commit 3c168a8ca20dea530c3a6c21cdefb89e54aa076a)
+License: BSD 3-Clause; see LICENSE in this directory.
+
+Dola AI创作台 modification:
+- Adds a DOM-event bridge for translate/restore commands, waits for the page translation counters to settle, and temporarily removes Migoo's page-level `translate="no"` opt-out while translation is active.
+- The bundled content script skips already translated DOM nodes during incremental updates so newly rendered app content can continue through the observer.
+- The complete modified bridge source is DOLA-BRIDGE-SOURCE.ts.
+- The rest of the extension corresponds to the upstream v7.1.0 source.
+
+Build command:
+  EXT_TARGET=chrome NODE_ENV=production npm exec -- webpack-cli -c ./webpack.config.js

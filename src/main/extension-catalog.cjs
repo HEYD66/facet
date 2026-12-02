@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {atomic}=require('./store.cjs');
 const LIMIT=500*1024*1024,ENTRY_LIMIT=50000,DEPTH_LIMIT=64;
-const DANGEROUS_PERMISSIONS=new Set(['nativeMessaging','debugger','proxy','webRequestBlocking','management','downloads','clipboardRead','clipboardWrite','privacy','enterprise.platformKeys']);
+const DANGEROUS_PERMISSIONS=new Set(['nativeMessaging','debugger','proxy','webRequestBlocking','management','downloads','clipboardRead','clipboardWrite','privacy','enterprise.platformKeys','userScripts']);
 const GLOBAL_MATCHES=new Set(['<all_urls>','*://*/*','http://*/*','https://*/*']);
 // Development-only folders/files that an unpacked extension never needs at runtime; skipped on import and reported.
 const SKIP_DIRS=new Set(['.git','.svn','.hg','.vscode','.idea','node_modules','__pycache__']),SKIP_FILES=new Set(['.DS_Store','Thumbs.db','desktop.ini']);

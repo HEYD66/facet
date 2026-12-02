@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>千面用户脚本管理</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="manager">
+  <aside class="side">
+    <div class="side-head">
+      <h1>千面用户脚本</h1>
+      <div class="side-actions">
+        <button id="newBtn" class="primary">+ 新建脚本</button>
+        <button id="importBtn">导入 .user.js</button>
+      </div>
+      <input id="fileInput" type="file" accept=".js,.user.js,.txt" hidden>
+    </div>
+    <div id="scriptList" class="script-list"></div>
+  </aside>
+  <main class="editor-pane">
+    <div class="editor-bar">
+      <span id="editorTitle" class="editor-title">请选择或新建脚本</span>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+        <input id="enabledToggle" type="checkbox" checked> 启用
+      </label>
+      <button id="saveBtn" class="primary">保存并生效</button>
+      <button id="deleteBtn" class="danger">删除</button>
+    </div>
+    <p class="editor-hint">支持标准油猴头（@name、@match、@include、@exclude、@run-at、@noframes、@world）以及 GM_addStyle / GM_getValue / GM_setValue / unsafeWindow。保存后刷新目标网页生效。</p>
+    <textarea id="code" spellcheck="false" placeholder="在此粘贴完整的油猴脚本代码…"></textarea>
+    <div id="status" class="status-line"></div>
+  </main>
+  <script src="metadata.js"></script>
+  <script src="manager.js"></script>
+</body>
+</html>

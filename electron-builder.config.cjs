@@ -12,6 +12,7 @@ module.exports={
   {from:'resources/mihomo',to:'mihomo',filter:['mihomo.exe','LICENSE','ARTIFACT.json','mihomo-source.tar.gz']},
   {from:'resources/process-host',to:'process-host',filter:['facet-process-host.exe','manifest.json','ProcessHost.cs']},
   {from:'resources/environment-pipe',to:'environment-pipe',filter:['environment-pipe.node','environment-pipe.cc','manifest.json']},
+  {from:'resources/builtin-extensions',to:'builtin-extensions'},
   {from:'resources/facet.ico',to:'facet.ico'},
   {from:'resources/facet.png',to:'facet.png'}
  ],

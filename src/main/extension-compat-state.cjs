@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {atomic}=require('./json-storage.cjs');
-function fresh(){return {version:1,alarms:{},permissions:{},bookmarks:[{id:'0',title:'',children:[{id:'1',parentId:'0',title:'书签栏',children:[]},{id:'2',parentId:'0',title:'其他书签',children:[]}]}],bookmarkSerial:2,history:[],visits:[],closedTabs:[],downloadSerial:0,downloads:[],action:{},sidePanels:{},groups:{},groupSerial:0};}
+function fresh(){return {version:1,alarms:{},permissions:{},bookmarks:[{id:'0',title:'',children:[{id:'1',parentId:'0',title:'书签栏',children:[]},{id:'2',parentId:'0',title:'其他书签',children:[]}]}],bookmarkSerial:2,history:[],visits:[],closedTabs:[],downloadSerial:0,downloads:[],action:{},sidePanels:{},groups:{},groupSerial:0,userScripts:{},userScriptWorlds:{}};}
 class CompatState{
  constructor(session){this.file=path.join(session.getStoragePath(),'facet-extension-state.json');this.data=fresh();if(fs.existsSync(this.file)){const data=JSON.parse(fs.readFileSync(this.file,'utf8'));if(data.version!==1||!Array.isArray(data.bookmarks)||!Array.isArray(data.history)||!Array.isArray(data.downloads))throw Error('扩展兼容数据无效，原文件保留');this.data={...this.data,...data};}}
  save(){atomic(this.file,this.data);}

@@ -7,7 +7,9 @@ function installIPC(window,controller){
  window.webContents.on('did-finish-load',sendWindowVisibility);
  // 扩展菜单原生浮层：只接受浮层自身页面发来的消息。
  const overlay=new (require('./menu-overlay.cjs').MenuOverlay)(window,message=>{if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('core:overlay',message);});controller.overlay=overlay;
- const onOverlay=(event,message)=>overlay.receive(event.sender,message);ipcMain.on('overlay:event',onOverlay);
+ const gridZoomOverlay=new (require('./grid-zoom-overlay.cjs').GridZoomOverlay)(window,message=>{if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('core:grid-zoom-overlay',message);});controller.gridZoomOverlay=gridZoomOverlay;
+ const onOverlay=(event,message)=>{overlay.receive(event.sender,message);gridZoomOverlay.receive(event.sender,message);};ipcMain.on('overlay:event',onOverlay);
+ const onGridZoomMetrics=(event,message)=>{if(window.isDestroyed()||controller.disposing||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame||!message||typeof message!=='object')return;gridZoomOverlay.updateMetrics(message.id,message.text,message.title);};ipcMain.on('core:grid-zoom-metrics',onGridZoomMetrics);
  // 高频位置消息只保留一个最新值；与完整布局使用同一控制窗口身份校验。
  let latestScroll=null,scrollTask=null;
  const onGridScroll=(event,message)=>{if(window.isDestroyed()||controller.disposing||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)return;
@@ -60,6 +62,7 @@ function installIPC(window,controller){
     case 'quick-link-move':controller.workspace.moveQuickLink(message.linkId,message.direction);controller.emit();break;
     case 'quick-link-open':return {ok:true,value:await controller.navigate(id,controller.workspace.quickLink(message.linkId).url)};
     case 'extension-import':return {ok:true,value:await controller.queue('extensions',async()=>{const zip=message.format==='zip';const pick=await dialog.showOpenDialog(window,zip?{title:'选择 ZIP 扩展文件',properties:['openFile'],filters:[{name:'ZIP 扩展',extensions:['zip']}]}:{title:'选择包含manifest.json的解压扩展文件夹',properties:['openDirectory']});if(pick.canceled)return {cancelled:true};if(controller.disposing)throw Error('应用正在退出');const catalog=controller.extensions.catalog,row=await require('./extension-zip.cjs').stageSource(catalog,pick.filePaths[0]);try{const answer=await dialog.showMessageBox(window,{type:'warning',title:row.requiresElevatedReview?'确认导入高风险浏览器扩展':'确认导入浏览器扩展',message:row.name+' · '+row.version,detail:'扩展可能读取或修改网页内容。只导入可信来源；导入后默认不启用。'+(row.requiresElevatedReview?'\n此扩展声明了高风险权限或全站网页范围，请确认来源、发布者和权限用途后再导入。':'')+'\n声明权限：'+row.permissions.join(', ')+'\n可选权限：'+row.optionalPermissions.join(', ')+'\n内容脚本范围：'+row.matches.join(', ')+'\n大小：'+sizeText(row.bytes)+' · '+row.files+' 个文件和目录'+(row.skipped?.length?'\n已跳过开发用文件夹/文件（扩展运行用不到）：'+row.skipped.map(x=>x.name+'（'+sizeText(x.size)+'）').join('、'):'')+'\n'+row.warnings.join('\n'),buttons:['取消',row.requiresElevatedReview?'确认高风险导入':'信任并导入'],defaultId:0,cancelId:0,noLink:true});if(answer.response!==1||controller.disposing){catalog.discard(row);return {cancelled:true};}catalog.accept(row);controller.emit();return {id:row.id};}catch(e){catalog.discard(row);throw e;}})};
+    case 'extension-install-builtin':return {ok:true,value:await controller.queue('extensions',()=>require('./builtin-extensions.cjs').installBuiltinExtension(controller,String(message.builtinId||'')))};
     case 'extension-refresh':return {ok:true,value:await controller.queue('extensions',()=>refreshOne(controller,window,dialog,message.extensionId))};
     case 'extension-refresh-all':return {ok:true,value:await controller.queue('extensions',()=>refreshAll(controller,window,dialog))};
     case 'extension-reveal':await reveal(controller,shell,message.extensionId);break;
@@ -190,6 +193,6 @@ function installIPC(window,controller){
  };
  ipcMain.handle('core:request',requestHandler);
  controller.externalRequest=message=>requestHandler({sender:window.webContents,senderFrame:window.webContents.mainFrame},message);
- return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);overlay.destroy();};
+ return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);ipcMain.removeListener('core:grid-zoom-metrics',onGridZoomMetrics);overlay.destroy();gridZoomOverlay.destroy();};
 }
 module.exports={installIPC};

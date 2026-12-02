@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>宫格放大遮罩</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+html,body{background:transparent!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-height:0!important;overflow:hidden!important}
+#scrim{position:fixed;inset:0;background:var(--scrim,rgba(10,12,16,.55));pointer-events:auto}
+#host{position:fixed;pointer-events:auto}
+#host .grid-zoom-box{width:100%!important;height:100%!important;max-width:none!important}
+#host .grid-zoom-body{flex:1 1 auto;width:100%!important;height:auto!important;background:var(--panel2,#fff)}
+</style>
+</head>
+<body>
+<div id="scrim"></div>
+<div id="host"></div>
+<script src="grid-zoom-overlay.js"></script>
+</body>
+</html>

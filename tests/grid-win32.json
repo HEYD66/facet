@@ -11,7 +11,7 @@
     "Live tiles accept clicks",
     "Running tiles show their own CPU / memory; stopped tiles show none",
     "Tile speaker opens the volume popover (tiles hide meanwhile); its mute affects only that instance; mute-all covers every instance; both are saved",
-    "Zoom: the page fills a large dialog over the grid at 1:1 (no presentation scale), other running pages remain loaded while hidden; DPR and screen size unchanged",
+    "Zoom: the page fills a large dialog over the grid at 1:1 (no presentation scale), background live tiles stay visible with zero visibilitychange; DPR and screen size unchanged",
     "Esc and the close button restore the grid; double-clicking a tile header zooms it",
     "Tiles hide while a dialog is open",
     "Saver mode: only the chosen tile is live; others show refreshed thumbnails that fill the tile",

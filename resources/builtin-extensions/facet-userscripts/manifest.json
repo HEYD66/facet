@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "千面用户脚本",
+  "version": "1.0.0",
+  "description": "轻量内置油猴脚本管理器：支持粘贴和导入 .user.js，自动解析 @match/@include/@exclude/@run-at，按实例隔离运行。",
+  "permissions": [
+    "userScripts",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "千面用户脚本",
+    "default_icon": "icon.png"
+  },
+  "options_ui": {
+    "page": "manager.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

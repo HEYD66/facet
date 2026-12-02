@@ -1052,3 +1052,12 @@ html[data-frame="custom"] .toast{top:80px}
 .browser-collection-item>svg,.browser-collection-footer svg{width:16px;height:16px;flex:none}
 .browser-collection-footer{border-top:1px solid var(--line);border-radius:0;padding-top:12px;font-weight:600}
 @media(max-width:1200px){.browser-shell .privacy-sites-trigger{gap:4px;padding:0 7px}.browser-shell .privacy-sites-trigger>svg:last-child{display:none}}
+
+/* 顶部实例标签栏与宫格标题栏拖动排序 */
+.tab[draggable="true"]{cursor:grab}
+.tab.dragging,.grid-tile.dragging{opacity:.45}
+.tab.drop-before{box-shadow:-2px 0 0 0 var(--accent)}
+.tab.drop-after{box-shadow:2px 0 0 0 var(--accent)}
+.grid-tile .grid-tile-head[draggable="true"]{cursor:grab}
+.grid-tile.grid-drop-before{box-shadow:-3px 0 0 0 var(--accent),0 0 0 1px var(--accent)}
+.grid-tile.grid-drop-after{box-shadow:3px 0 0 0 var(--accent),0 0 0 1px var(--accent)}
