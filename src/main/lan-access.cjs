@@ -19,6 +19,7 @@ const COOKIE = 'facet_lan';
 const MIN_PORT = 20000;
 const MAX_PORT = 49000;
 const MAX_VIEWERS = 4;
+const MAX_INPUTS_PER_SECOND = 300;
 const VIEWER_DIR = path.join(__dirname, '../lan-viewer');
 const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -157,6 +158,7 @@ class LanAccess {
     this.error = '';
     this.timer = null;
     this.denials = new Map();
+    this.pages = null;
   }
   // What the settings card needs. The key is only handed out inside the addresses, and those only exist while the entry is open.
   uiSnapshot() {
@@ -194,6 +196,9 @@ class LanAccess {
         this.settings.port = await choosePort(this.host);
         if (this.file) this.settings = saveSettings(this.file, this.settings);
       }
+      // The phone page is read once, when the entry opens: what a running application serves always fits the
+      // application that is running, also while its files on disk are being replaced by a newer version.
+      this.pages = Object.fromEntries(Object.entries(FILES).map(([route, [name, type]]) => [route, {type, body: fs.readFileSync(path.join(VIEWER_DIR, name))}]));
       const server = http.createServer((request, response) => this.handle(request, response));
       const {WebSocketServer} = require('ws');
       this.sockets = new WebSocketServer({noServer: true, maxPayload: 64 * 1024});
@@ -207,6 +212,7 @@ class LanAccess {
       this.log('手机访问已开启，端口 ' + this.settings.port);
     } catch (error) {
       this.sockets = null;
+      this.pages = null;
       this.error = '手机访问启动失败：' + String(error?.message || error).replace(/[\r\n]/g, ' ').slice(0, 200);
       throw Error(this.error);
     }
@@ -220,11 +226,23 @@ class LanAccess {
     this.timer = null;
     this.dropViewers('电脑上已关闭手机访问');
     this.sockets = null;
+    this.pages = null;
     if (server) {
       server.closeAllConnections?.();
       await new Promise(resolve => server.close(() => resolve()));
       this.log('手机访问已关闭');
     }
+  }
+  // Tells a phone where the page it is watching is now, when that has changed.
+  pushPage(viewer) {
+    if (!viewer.watching || viewer.closed) return;
+    let page = null;
+    try { page = this.cast?.page?.(viewer.id) || null; } catch {}
+    if (!page) return;
+    const text = JSON.stringify(page);
+    if (text === viewer.page) return;
+    viewer.page = text;
+    viewer.push({type: 'page', ...page});
   }
   dropViewers(reason) {
     for (const viewer of [...this.viewers.values()]) viewer.end(reason);
@@ -238,7 +256,7 @@ class LanAccess {
     this.timer = setTimeout(() => {
       this.timer = null;
       const instances = this.list();
-      for (const viewer of this.viewers.values()) viewer.push({type: 'instances', instances});
+      for (const viewer of this.viewers.values()) { viewer.push({type: 'instances', instances}); this.pushPage(viewer); }
     }, 300);
     this.timer.unref?.();
   }
@@ -279,10 +297,9 @@ class LanAccess {
       response.writeHead(200, {...headers, 'content-type': 'application/json; charset=utf-8'});
       return response.end(request.method === 'HEAD' ? undefined : JSON.stringify({cookie: who.byCookie}));
     }
-    const file = FILES[url.pathname];
+    const file = this.pages?.[url.pathname];
     if (!file) return deny(404, 'page');
-    let body;
-    try { body = fs.readFileSync(path.join(VIEWER_DIR, file[0])); } catch { return deny(500, 'page'); }
+    let {body} = file;
     // Opened with the key in the address: the page is given at once, and the key is also kept as a cookie for later
     // visits. There is no redirect to an address without the key on purpose: when a link is opened from another
     // application (a QR scanner, a chat), browsers hold back a cookie set a moment ago, and the phone would be
@@ -291,7 +308,7 @@ class LanAccess {
       headers['set-cookie'] = `${COOKIE}=${this.settings.key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`;
       body = keyedPage(body, this.settings.key);
     }
-    response.writeHead(200, {...headers, 'content-type': file[1]});
+    response.writeHead(200, {...headers, 'content-type': file.type});
     response.end(request.method === 'HEAD' ? undefined : body);
   }
   upgrade(request, socket, head) {
@@ -307,12 +324,14 @@ class LanAccess {
   }
   accept(ws, request) {
     const viewer = {
-      id: crypto.randomUUID(), watching: null, closed: false,
+      id: crypto.randomUUID(), watching: null, closed: false, page: '', second: 0, count: 0,
       remoteAddress: plainAddress(request.socket.remoteAddress), localAddress: plainAddress(request.socket.localAddress),
       push: message => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); },
       // What the casting page says goes to the phone; its hidden local name becomes this computer's address on the phone's network.
       send: data => viewer.push({type: 'signal', data: rewriteCandidate(data, viewer.localAddress)}),
-      end: reason => { viewer.push({type: 'ended', reason: String(reason || '')}); ws.close(); }
+      end: reason => { viewer.push({type: 'ended', reason: String(reason || '')}); ws.close(); },
+      // Called by the casting side after the picture moved to another tab of the instance.
+      pageChanged: () => this.pushPage(viewer)
     };
     this.viewers.set(viewer.id, viewer);
     const count = () => { try { this.onViewers(this.viewers.size); } catch {} };
@@ -329,9 +348,21 @@ class LanAccess {
           if (!this.cast) throw Error('画面转发还没有准备好');
           leave();
           viewer.watching = message.id;
+          viewer.page = '';
           await this.cast.start(viewer, message.id);
+          this.pushPage(viewer);
         } else if (message.type === 'signal' && viewer.watching && message.data && typeof message.data === 'object') {
           this.cast?.signal(viewer.id, rewriteCandidate(message.data, viewer.remoteAddress));
+        } else if (message.type === 'input' && viewer.watching) {
+          // Taps, swipes and typing from one phone: a few hundred a second is far more than a hand produces.
+          const second = Math.floor(Date.now() / 1000);
+          if (viewer.second !== second) { viewer.second = second; viewer.count = 0; }
+          if (++viewer.count <= MAX_INPUTS_PER_SECOND) this.cast?.input?.(viewer.id, message);
+        } else if (message.type === 'nav' && viewer.watching) {
+          // A mistyped address must not throw the phone back to the list: it gets a note and stays on the picture.
+          try { await this.cast?.navigate?.(viewer.id, String(message.action || ''), typeof message.url === 'string' ? message.url.slice(0, 2048) : ''); }
+          catch (error) { viewer.push({type: 'note', text: String(error?.message || '没有做成').slice(0, 200)}); }
+          this.pushPage(viewer);
         } else if (message.type === 'leave') leave();
       } catch (error) {
         viewer.watching = null;
@@ -341,4 +372,4 @@ class LanAccess {
     viewer.push({type: 'hello', instances: this.list()});
   }
 }
-module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS};
+module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND};

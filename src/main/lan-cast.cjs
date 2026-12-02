@@ -2,10 +2,13 @@
 // 手机访问的画面转发：一个不显示的内部页面取得实例页面的画面和声音，再用 WebRTC 直接发给手机。
 //   - 取哪个页面由主进程决定：内部页面请求画面时，这里把指定实例当前标签页的画面和声音交给它。
 //   - 转发期间，这个实例的声音不在电脑上播放。
+//   - 手机在画面上的点按、滑动、打字，做在它正在看的那个页面上（见 lan-input.cjs）；后退、前进、刷新和
+//     输地址走应用自己的入口，地址只能是 http/https 网页。
 //   - 内部页面只加载应用自带的文件，不能跳转，不能开新窗口。它要和手机直接通信，所以是唯一
 //     使用默认 WebRTC 策略的页面；实例页面的防旁路策略不变。
 const {BrowserWindow, ipcMain} = require('electron');
 const path = require('node:path');
+const {LanInput} = require('./lan-input.cjs');
 
 const START_TIMEOUT_MS = 8000;
 // What a tab shows before its first real page: nothing yet, or the seed page every tab is prepared on.
@@ -29,6 +32,7 @@ class LanCast {
     this.sized = new WeakSet();
     this.queue = Promise.resolve();
     this.target = null;
+    this.inputs = new LanInput();
     this.onSignal = (event, id, data) => {
       if (event.sender === this.window?.webContents && data && typeof data === 'object') this.casts.get(String(id))?.viewer.send(data);
     };
@@ -37,7 +41,7 @@ class LanCast {
       if (event.sender !== this.window?.webContents) return;
       const cast = this.casts.get(String(id));
       if (!cast) return;
-      this.casts.delete(String(id));
+      this.drop(String(id));
       cast.viewer.push({type: 'stopped', reason: '画面中断了，请重新打开这个实例'});
     };
     ipcMain.on('lan-cast:signal', this.onSignal);
@@ -64,7 +68,7 @@ class LanCast {
       if (!frame || frame.isDestroyed?.() || request.frame?.frameTreeNodeId !== contents.mainFrame.frameTreeNodeId) { try { callback({}); } catch {} return; }
       callback({video: frame, audio: frame, enableLocalEcho: false});
     });
-    window.on('closed', () => { if (this.window === window) { this.window = null; this.ready = null; this.casts.clear(); } });
+    window.on('closed', () => { if (this.window === window) { this.window = null; this.ready = null; this.dropAll(); } });
     this.ready = window.loadFile(path.join(__dirname, '../renderer/lan-cast.html'));
     return this.ready;
   }
@@ -130,6 +134,7 @@ class LanCast {
     }
     await this.ensure();
     if (viewer.closed) return;
+    this.drop(viewer.id);
     this.casts.set(viewer.id, {viewer, instanceId, contents});
     this.target = contents.mainFrame;
     let timer;
@@ -139,7 +144,7 @@ class LanCast {
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('等待画面超时')), START_TIMEOUT_MS); })
       ]);
     } catch (error) {
-      if (this.casts.get(viewer.id)?.contents === contents) this.casts.delete(viewer.id);
+      if (this.casts.get(viewer.id)?.contents === contents) this.drop(viewer.id);
       try { this.controller.workspace?.log('application', '手机访问：取得实例画面失败：' + String(error?.message || error).slice(0, 200), 'WARN', instanceId); } catch {}
       // A request that never answers would hold up every later one; the casting page is started afresh.
       if (error?.message === '等待画面超时') this.reset();
@@ -159,8 +164,39 @@ class LanCast {
     if (!this.casts.has(viewerId)) return;
     this.run(`castSignal(${JSON.stringify(viewerId)},${JSON.stringify(data)})`).catch(() => {});
   }
+  // Ends the bookkeeping of one cast. A page that no phone is using any more stops being treated as the page in use.
+  drop(viewerId) {
+    const cast = this.casts.get(viewerId);
+    if (!cast) return false;
+    this.casts.delete(viewerId);
+    if (![...this.casts.values()].some(other => other.contents === cast.contents)) this.inputs.release(cast.contents);
+    return true;
+  }
+  dropAll() {
+    for (const id of [...this.casts.keys()]) this.drop(id);
+  }
+  // What the phone does in the picture is done on the page it is watching. Returns false when nothing was done.
+  input(viewerId, message) {
+    const cast = this.casts.get(viewerId);
+    return cast ? this.inputs.apply(cast.contents, message) : false;
+  }
+  // Back, forward, reload and going to an address use the application's own entries, with the same limits as its address bar.
+  async navigate(viewerId, action, url) {
+    const cast = this.casts.get(viewerId);
+    if (!cast) throw Error('请先打开一个实例');
+    if (action === 'go') { await this.controller.navigate(cast.instanceId, url); return; }
+    if (!['back', 'forward', 'reload'].includes(action)) throw Error('不认识的操作');
+    await this.controller.action(cast.instanceId, action);
+  }
+  // What the phone shows around the picture: where the page is and whether it can go back or forward.
+  page(viewerId) {
+    const contents = this.casts.get(viewerId)?.contents;
+    if (!contents || contents.isDestroyed()) return null;
+    const url = contents.getURL(), history = contents.navigationHistory;
+    return {url: STARTING_PAGE.test(url) ? '' : url, title: contents.getTitle(), back: history.canGoBack(), forward: history.canGoForward(), loading: contents.isLoading()};
+  }
   stop(viewerId) {
-    if (!this.casts.delete(viewerId)) return;
+    if (!this.drop(viewerId)) return;
     this.run(`castStop(${JSON.stringify(viewerId)})`).catch(() => {});
     if (!this.casts.size) this.close();
   }
@@ -170,7 +206,7 @@ class LanCast {
       const contents = this.contentsOf(cast.instanceId);
       if (contents === cast.contents) continue;
       // If the new tab cannot be shown the phone is told, rather than left with a frozen picture.
-      if (contents) this.start(cast.viewer, cast.instanceId).catch(error => cast.viewer.push({type: 'stopped', reason: error.message}));
+      if (contents) this.start(cast.viewer, cast.instanceId).then(() => cast.viewer.pageChanged?.(), error => cast.viewer.push({type: 'stopped', reason: error.message}));
       else {
         this.stop(id);
         cast.viewer.push({type: 'stopped', reason: '这个实例已经停止'});
@@ -181,7 +217,7 @@ class LanCast {
     const window = this.window;
     this.window = null;
     this.ready = null;
-    this.casts.clear();
+    this.dropAll();
     if (window && !window.isDestroyed()) window.destroy();
   }
   dispose() {

@@ -1,7 +1,7 @@
-/* 手机访问页面：实例名单和实时画面。只用系统字体，不加载任何外部资源。 */
+/* 手机访问页面：实例名单、实时画面和操作用的按钮。只用系统字体，不加载任何外部资源。 */
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#11161c;color:#e8edf2;font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
-button{font:inherit;color:inherit}
+button,input{font:inherit;color:inherit}
 [hidden]{display:none!important}
 #home{max-width:640px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
 #home header{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
@@ -18,10 +18,23 @@ button{font:inherit;color:inherit}
 #instances small{display:block;color:#9aa7b4;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #empty{margin:24px 4px;color:#9aa7b4}
 #stage{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
-#video{flex:1;min-height:0;width:100%;background:#000;object-fit:contain}
-#bar{flex:none;display:flex;align-items:center;gap:10px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#11161c}
-#bar button{min-height:40px;padding:0 14px;border:1px solid #2a343f;border-radius:10px;background:#1a222b}
-#name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9d3dd;font-size:14px}
+/* 画面就是触摸面：手指在上面的点按和滑动传给电脑上的页面，所以浏览器自己的滚动、缩放手势在这里关掉。 */
+#screen{flex:1;min-height:0;position:relative;overflow:hidden;background:#000}
+#video{display:block;width:100%;height:100%;background:#000;object-fit:contain;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#ripple{position:absolute;width:40px;height:40px;margin:-20px 0 0 -20px;border-radius:50%;border:2px solid rgba(255,255,255,.9);background:rgba(62,207,142,.35);pointer-events:none;animation:tap .35s ease-out forwards}
+@keyframes tap{from{transform:scale(.4);opacity:1}to{transform:scale(1.25);opacity:0}}
+#typing,#going{flex:none;display:flex;gap:8px;padding:8px 12px;background:#11161c;border-top:1px solid #2a343f}
+#typing input,#going input{flex:1;min-width:0;height:40px;padding:0 12px;border:1px solid #2a343f;border-radius:10px;background:#0b0f14;font-size:16px}
+#typing input:focus,#going input:focus{outline:none;border-color:#3ecf8e}
+#typing button,#going button{flex:none;min-width:44px;min-height:40px;padding:0 12px;border:1px solid #2a343f;border-radius:10px;background:#1a222b}
+#bar{flex:none;display:flex;align-items:center;gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:#11161c}
+#bar button{flex:none;min-width:40px;min-height:40px;padding:0 10px;border:1px solid #2a343f;border-radius:10px;background:#1a222b}
+#bar button:disabled{opacity:.4}
+#bar button:active:not(:disabled),#typing button:active,#going button:active{background:#232e39}
+#prev,#next{font-size:22px;line-height:1}
+#where{flex:1!important;min-width:0!important;display:flex;align-items:center;gap:6px;text-align:left;overflow:hidden}
+#name{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
+#host{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9aa7b4;font-size:13px}
+#keyboard[aria-pressed="true"]{border-color:#3ecf8e;color:#3ecf8e}
 #sound{border-color:#3ecf8e!important;color:#3ecf8e}
 #notice{position:absolute;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));margin:0;padding:10px 12px;border-radius:10px;background:rgba(17,22,28,.92);color:#e8edf2;font-size:14px;text-align:center}
-@media (orientation:landscape){#bar{position:absolute;left:0;right:0;bottom:0;background:rgba(17,22,28,.72)}}

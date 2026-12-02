@@ -17,11 +17,27 @@
   <p id="empty" hidden>电脑上还没有正在运行的实例。在电脑上的千面里启动一个，这里会自动出现。</p>
 </main>
 <section id="stage" hidden>
-  <video id="video" playsinline autoplay></video>
+  <div id="screen">
+    <video id="video" playsinline autoplay></video>
+    <i id="ripple" hidden></i>
+  </div>
+  <form id="typing" hidden>
+    <input id="keys" type="text" maxlength="1000" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" aria-label="输入到页面里的文字" placeholder="先点页面里的输入框，再在这里打字">
+    <button id="erase" type="button" aria-label="退格">⌫</button>
+    <button type="submit">回车</button>
+  </form>
+  <form id="going" hidden>
+    <input id="url" type="text" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="网址" placeholder="输入网址，例如 youtube.com">
+    <button type="submit">前往</button>
+  </form>
   <div id="bar">
-    <button id="back" type="button">返回</button>
-    <span id="name"></span>
-    <button id="sound" type="button" hidden>点这里开声音</button>
+    <button id="back" type="button">实例</button>
+    <button id="prev" type="button" aria-label="后退" disabled>‹</button>
+    <button id="next" type="button" aria-label="前进" disabled>›</button>
+    <button id="reload" type="button" aria-label="刷新">⟳</button>
+    <button id="where" type="button" aria-label="网址，点一下可以修改"><b id="name"></b><span id="host"></span></button>
+    <button id="keyboard" type="button" aria-label="键盘" aria-pressed="false">⌨</button>
+    <button id="sound" type="button" hidden>开声音</button>
   </div>
   <p id="notice" role="status" hidden></p>
 </section>

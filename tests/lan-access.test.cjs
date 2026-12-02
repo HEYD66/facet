@@ -3,7 +3,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const {WebSocket} = require('ws');
-const {LanAccess, loadSettings, normalizeSettings, privateAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS} = require('../src/main/lan-access.cjs');
+const {LanAccess, loadSettings, normalizeSettings, privateAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND} = require('../src/main/lan-access.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function get(port, pathname, headers = {}, method = 'GET') {
@@ -47,7 +47,12 @@ function setup(t, extra = {}) {
     viewers: new Map(),
     async start(viewer, id) { calls.push(['start', id, viewer.localAddress, viewer.remoteAddress]); if (id === 'b') throw Error('实例没有在运行'); this.viewers.set(viewer.id, viewer); },
     signal(id, data) { calls.push(['signal', data]); },
-    stop(id) { calls.push(['stop']); this.viewers.delete(id); }
+    stop(id) { calls.push(['stop']); this.viewers.delete(id); },
+    // Operating the page: what the phone asks for is recorded; where the page is can be set by a test.
+    where: null,
+    input(id, message) { calls.push(['input', message.kind]); return true; },
+    async navigate(id, action, url) { calls.push(['nav', action, url]); if (action === 'go' && !/^https?:/.test(url)) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址'); },
+    page(id) { return this.viewers.has(id) ? this.where : null; }
   };
   const access = new LanAccess({file, settings: loadSettings(file), instances: () => rows, cast, host: '127.0.0.1', interfaces: () => ({'WLAN': [{address: '192.168.1.20', family: 'IPv4', internal: false}]}), ...extra});
   t.after(async () => { await access.stop(); fs.rmSync(dir, {recursive: true, force: true}); });
@@ -255,4 +260,58 @@ test('同时连接的手机有上限；更换密钥后旧连接断开、旧密�
   assert.equal((await get(port, '/', {cookie: `${COOKIE}=${key}`})).status, 403);
   assert.equal((await get(port, '/', {cookie: `${COOKIE}=${fresh}`})).status, 200);
   await assert.rejects(open(port, key), error => error.status === 403);
+});
+
+test('手机上的操作只在看着实例时转交，太密的丢弃；地址不合规时手机收到说明并留在画面上；页面去向变了才告诉手机', async t => {
+  const {access, calls, cast} = setup(t);
+  await access.save({enabled: true});
+  const {port, key} = access.settings;
+  const phone = await open(port, key);
+  await phone.next('hello');
+
+  // Before an instance is opened there is nothing to operate.
+  phone.send({type: 'input', kind: 'tap', x: 0.5, y: 0.5});
+  phone.send({type: 'nav', action: 'back'});
+  await sleep(60);
+  assert.deepEqual(calls, []);
+
+  cast.where = {url: 'https://example.com/', title: 'Example', back: false, forward: false, loading: false};
+  phone.send({type: 'watch', id: 'a'});
+  assert.deepEqual(await phone.next('page'), {type: 'page', ...cast.where});
+  phone.send({type: 'input', kind: 'tap', x: 0.5, y: 0.5});
+  phone.send({type: 'input', kind: 'text', text: '你好'});
+  phone.send({type: 'nav', action: 'back'});
+  phone.send({type: 'nav', action: 'go', url: 'example.org/a'});
+  await sleep(80);
+  assert.equal(calls[0][0], 'start');
+  assert.deepEqual(calls.slice(1), [['input', 'tap'], ['input', 'text'], ['nav', 'back', ''], ['nav', 'go', 'example.org/a']], 'in the order they were sent');
+
+  // An address that is not a web page: the phone is told why and keeps watching.
+  phone.send({type: 'nav', action: 'go', url: 'file:///C:/Windows/win.ini'});
+  assert.deepEqual(await phone.next('note'), {type: 'note', text: '仅允许不含用户名密码的 HTTP/HTTPS 网址'});
+  phone.send({type: 'input', kind: 'tap', x: 0.1, y: 0.1});
+  await sleep(60);
+  assert.deepEqual(calls.at(-1), ['input', 'tap'], 'still watching after the refused address');
+
+  // The same state is not sent twice; a new one is.
+  access.changed();
+  await sleep(400);
+  cast.where = {...cast.where, url: 'https://example.com/next', back: true};
+  access.changed();
+  assert.equal((await phone.next('page')).url, 'https://example.com/next');
+  await assert.rejects(phone.next('page', 500), /no page message/);
+
+  // Far more requests in one second than a hand produces: the surplus is dropped.
+  const before = calls.length;
+  while (Math.floor(Date.now() / 1000) !== Math.floor((Date.now() + 700) / 1000)) await sleep(50);
+  for (let i = 0; i < MAX_INPUTS_PER_SECOND + 150; i++) phone.send({type: 'input', kind: 'scroll', x: 0.5, y: 0.5, dx: 0, dy: 0.01});
+  await sleep(300);
+  assert.equal(calls.length - before, MAX_INPUTS_PER_SECOND);
+
+  phone.send({type: 'leave'});
+  await sleep(60);
+  const after = calls.length;
+  phone.send({type: 'input', kind: 'tap', x: 0.5, y: 0.5});
+  await sleep(60);
+  assert.equal(calls.length, after, 'nothing is operated after leaving');
 });
