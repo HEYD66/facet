@@ -193,6 +193,6 @@ function installIPC(window,controller){
  };
  ipcMain.handle('core:request',requestHandler);
  controller.externalRequest=message=>requestHandler({sender:window.webContents,senderFrame:window.webContents.mainFrame},message);
- return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);ipcMain.removeListener('core:grid-zoom-metrics',onGridZoomMetrics);overlay.destroy();gridZoomOverlay.destroy();};
+ return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);if(!window.isDestroyed())window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);ipcMain.removeListener('core:grid-zoom-metrics',onGridZoomMetrics);overlay.destroy();gridZoomOverlay.destroy();};
 }
 module.exports={installIPC};
