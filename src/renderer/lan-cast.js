@@ -11,10 +11,15 @@ function castStop(id) {
   try { cast.connection.close(); } catch {}
   for (const track of cast.stream.getTracks()) track.stop();
 }
-async function castStart(id) {
+// width、height：实例页面在这台电脑上的实际像素大小。画面只按这个大小要，不多要：
+// 要得比页面大，浏览器会把被取画面的页面的像素比调高（最多到两倍）来凑清晰度，页面自己看得见这个变化
+// （实测：系统缩放大于 100% 时，页面的 devicePixelRatio 会被调高）。实例不能因为有手机在看就变个样子。
+async function castStart(id, width, height) {
   castStop(id);
+  const video = {frameRate: {ideal: 30, max: 30}};
+  if (width > 0 && height > 0) { video.width = {max: width}; video.height = {max: height}; }
   // 主进程在这次请求里交出它指定的实例页面；这里选不了别的。
-  const stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: {ideal: 30, max: 30}}, audio: true});
+  const stream = await navigator.mediaDevices.getDisplayMedia({video, audio: true});
   const connection = new RTCPeerConnection();
   const cast = {connection, stream, described: false, queued: []};
   casts.set(id, cast);

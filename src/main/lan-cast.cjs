@@ -2,11 +2,12 @@
 // 手机访问的画面转发：一个不显示的内部页面取得实例页面的画面和声音，再用 WebRTC 直接发给手机。
 //   - 取哪个页面由主进程决定：内部页面请求画面时，这里把指定实例当前标签页的画面和声音交给它。
 //   - 转发期间，这个实例的声音不在电脑上播放。
+//   - 手机在看的时候，实例的页面按手机屏幕的大小排版（viewer.view，见 controller.setRemoteViewport），手机离开后恢复。
 //   - 手机在画面上的点按、滑动、打字，做在它正在看的那个页面上（见 lan-input.cjs）；后退、前进、刷新和
 //     输地址走应用自己的入口，地址只能是 http/https 网页。
 //   - 内部页面只加载应用自带的文件，不能跳转，不能开新窗口。它要和手机直接通信，所以是唯一
 //     使用默认 WebRTC 策略的页面；实例页面的防旁路策略不变。
-const {BrowserWindow, ipcMain} = require('electron');
+const {BrowserWindow, ipcMain, screen} = require('electron');
 const path = require('node:path');
 const {LanInput} = require('./lan-input.cjs');
 
@@ -33,6 +34,7 @@ class LanCast {
     this.queue = Promise.resolve();
     this.target = null;
     this.inputs = new LanInput();
+    this.starting = new Map();
     this.onSignal = (event, id, data) => {
       if (event.sender === this.window?.webContents && data && typeof data === 'object') this.casts.get(String(id))?.viewer.send(data);
     };
@@ -79,9 +81,22 @@ class LanCast {
   }
   // One at a time: the page that is handed over is named in a single shared slot.
   start(viewer, instanceId) {
-    const work = this.queue.catch(() => {}).then(() => this.begin(viewer, String(instanceId)));
+    const id = String(instanceId);
+    this.starting.set(id, (this.starting.get(id) || 0) + 1);
+    const work = this.queue.catch(() => {}).then(() => this.begin(viewer, id)).finally(() => {
+      const left = (this.starting.get(id) || 1) - 1;
+      if (left > 0) this.starting.set(id, left); else this.starting.delete(id);
+    });
     this.queue = work.catch(() => {});
     return work;
+  }
+  // After the last phone left an instance, its pages go back to the size they have on the computer. This waits its
+  // turn behind pictures that are being started, and does nothing if a phone has come (back) to the instance by then.
+  restoreLater(instanceId) {
+    this.queue = this.queue.catch(() => {}).then(() => {
+      if (this.starting.has(instanceId) || [...this.casts.values()].some(cast => cast.instanceId === instanceId)) return;
+      return this.fitPhone(instanceId, null);
+    }).catch(() => {});
   }
   // Resolves when test() is false, on one of the page's events or after the time limit, whichever comes first.
   until(contents, test) {
@@ -101,46 +116,69 @@ class LanCast {
   //     nothing to take a picture of. It is shown once for a moment and hidden again; after that it draws like any
   //     other tab that is not on screen. While shown it is parked at the right edge of the window with a single
   //     column of pixels inside: a view that lies wholly outside the window is not shown by the system at all.
-  async prepare(view) {
+  async prepare(view, instanceId) {
     const contents = view.webContents, alive = () => !contents.isDestroyed();
     await this.until(contents, () => alive() && contents.isLoadingMainFrame() && STARTING_PAGE.test(contents.mainFrame.url));
     if (!alive() || view.getVisible() || this.sized.has(contents)) { if (alive()) this.sized.add(contents); return; }
     await this.until(contents, () => alive() && contents.isLoadingMainFrame());
     if (!alive()) return;
     this.sized.add(contents);
-    if (!view.getVisible()) {
-      const bounds = view.getBounds(), [width] = this.controller.window.getContentSize();
-      const parked = {x: width - 1, y: bounds.y, width: bounds.width, height: bounds.height};
-      view.setBounds(parked);
-      view.setVisible(true);
-      await new Promise(resolve => setTimeout(resolve, 150));
-      if (!alive()) return;
-      const now = view.getBounds();
-      // If the application placed the view itself in the meantime, it stays where the application put it.
-      if (now.x === parked.x && now.y === parked.y && now.width === parked.width && now.height === parked.height) { view.setVisible(false); view.setBounds(bounds); }
-    }
+    await this.settle(view, instanceId);
+    if (!alive()) return;
     require('./background-rendering.cjs').resume(contents);
   }
+  // Whether the application itself is showing this instance's page right now (as the current instance, or in the grid).
+  displayed(instanceId) {
+    const controller = this.controller;
+    return !!controller.grid || controller.activeId === instanceId && !!controller.bounds;
+  }
+  // A view that is not on screen gets its size from the system only when it is shown. It is shown for a moment,
+  // parked at the right edge of the window with a single column of pixels inside, and hidden again. Calls are made
+  // one after another (see start() and restoreLater()), so two of them never hold the same view at once.
+  async settle(view, instanceId) {
+    const contents = view?.webContents;
+    if (!contents || contents.isDestroyed() || view.getVisible() || this.displayed(instanceId)) return;
+    const bounds = view.getBounds(), [width] = this.controller.window.getContentSize();
+    const parked = {x: width - 1, y: bounds.y, width: bounds.width, height: bounds.height};
+    view.setBounds(parked);
+    view.setVisible(true);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (contents.isDestroyed()) return;
+    // If the application started to show the instance in the meantime, the view is left exactly as the application
+    // placed it. Otherwise it is hidden again, whatever happened to its position.
+    if (this.displayed(instanceId)) return;
+    const now = view.getBounds();
+    view.setVisible(false);
+    if (now.x === parked.x && now.y === parked.y && now.width === parked.width && now.height === parked.height) view.setBounds(bounds);
+  }
   async begin(viewer, instanceId) {
+    // The phone may have left, or gone on to another instance, while this was waiting its turn or getting the
+    // page ready. Then no picture is started, and the page does not keep the phone's size.
+    const wanted = () => !viewer.closed && (viewer.watching === undefined || viewer.watching === instanceId);
+    if (!wanted()) return;
     let contents = this.contentsOf(instanceId);
     if (!contents) throw Error('实例没有在运行');
+    // The page is given the size of the phone's screen before the picture starts, so the first frame already fits.
+    await this.fitPhone(instanceId, viewer.view, true);
     // The instance may move to yet another tab while its new tab loads; the picture is taken from the one it ends on.
     for (let i = 0; i < 5; i++) {
-      await this.prepare(this.controller.runtimes.get(instanceId).view);
+      await this.prepare(this.controller.runtimes.get(instanceId).view, instanceId);
       const now = this.contentsOf(instanceId);
       if (!now) throw Error('实例没有在运行');
       if (now === contents) break;
       contents = now;
+      await this.fitPhone(instanceId, viewer.view, true);
     }
     await this.ensure();
-    if (viewer.closed) return;
-    this.drop(viewer.id);
-    this.casts.set(viewer.id, {viewer, instanceId, contents});
+    if (!wanted()) { this.restoreLater(instanceId); return; }
+    this.drop(viewer.id, true);
+    const pixels = this.pixels(instanceId);
+    this.casts.set(viewer.id, {viewer, instanceId, contents, pixels});
     this.target = contents.mainFrame;
     let timer;
     try {
       await Promise.race([
-        this.run(`castStart(${JSON.stringify(viewer.id)})`, true),
+        this.run(`castStart(${JSON.stringify(viewer.id)},${pixels.width},${pixels.height})`, true),
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('等待画面超时')), START_TIMEOUT_MS); })
       ]);
     } catch (error) {
@@ -153,6 +191,7 @@ class LanCast {
       clearTimeout(timer);
       this.target = null;
     }
+    if (!wanted()) this.stop(viewer.id);
   }
   // Closes the casting page; phones that were being served are told so they can ask again.
   reset() {
@@ -165,12 +204,43 @@ class LanCast {
     this.run(`castSignal(${JSON.stringify(viewerId)},${JSON.stringify(data)})`).catch(() => {});
   }
   // Ends the bookkeeping of one cast. A page that no phone is using any more stops being treated as the page in use.
-  drop(viewerId) {
+  // keepSize: the same phone goes on with this instance at once (another tab, a fresh picture), so its pages keep the phone's size.
+  drop(viewerId, keepSize = false) {
     const cast = this.casts.get(viewerId);
     if (!cast) return false;
     this.casts.delete(viewerId);
-    if (![...this.casts.values()].some(other => other.contents === cast.contents)) this.inputs.release(cast.contents);
+    const others = [...this.casts.values()];
+    if (!others.some(other => other.contents === cast.contents)) this.inputs.release(cast.contents);
+    if (!keepSize && !others.some(other => other.instanceId === cast.instanceId)) this.restoreLater(cast.instanceId);
     return true;
+  }
+  // The size of the instance's page on this computer in real pixels. The picture is asked for at exactly this size:
+  // asked for more, the browser raises the pixel ratio of the page being shown (up to twice) to deliver it, and the
+  // page can see that. An instance must not look different to a site because a phone is watching.
+  pixels(instanceId) {
+    const bounds = this.controller.runtimes.get(instanceId)?.view?.getBounds() || {width: 0, height: 0};
+    let scale = 1;
+    try { scale = screen.getDisplayMatching(this.controller.window.getBounds()).scaleFactor || 1; } catch {}
+    return {width: Math.max(2, Math.round(bounds.width * scale)), height: Math.max(2, Math.round(bounds.height * scale))};
+  }
+  // Lays the instance's pages out at the size of the phone's screen (size = {width, height}), or back to normal (null).
+  // A page that is not shown on the computer takes the new size only after settle().
+  async fitPhone(instanceId, size, force = false) {
+    const view = this.controller.runtimes.get(instanceId)?.view;
+    if (!view) return;
+    const before = view.getBounds();
+    try { this.controller.setRemoteViewport?.(instanceId, size || null, {force}); } catch { return; }
+    const after = view.getBounds();
+    if (after.width !== before.width || after.height !== before.height) await this.settle(view, instanceId);
+  }
+  // The phone was turned, or its owner chose another text size. The picture is stopped first and asked for again
+  // at the new size, so that it is never asked for larger than the page is (see pixels()).
+  viewport(viewerId) {
+    const cast = this.casts.get(viewerId);
+    if (!cast) return;
+    this.run(`castStop(${JSON.stringify(viewerId)})`).catch(() => {});
+    // start() gives the page its new size before it asks for the picture again.
+    this.start(cast.viewer, cast.instanceId).then(() => cast.viewer.pageChanged?.(), error => cast.viewer.push({type: 'stopped', reason: error.message}));
   }
   dropAll() {
     for (const id of [...this.casts.keys()]) this.drop(id);
@@ -204,7 +274,16 @@ class LanCast {
   refresh() {
     for (const [id, cast] of this.casts) {
       const contents = this.contentsOf(cast.instanceId);
-      if (contents === cast.contents) continue;
+      if (contents === cast.contents) {
+        // Same page, but its size on this computer changed (window resized, shown in another layout): the picture is
+        // asked for again at the new size.
+        const now = this.pixels(cast.instanceId);
+        if (cast.pixels && (now.width !== cast.pixels.width || now.height !== cast.pixels.height)) {
+          cast.pixels = now;
+          this.start(cast.viewer, cast.instanceId).then(() => cast.viewer.pageChanged?.(), error => cast.viewer.push({type: 'stopped', reason: error.message}));
+        }
+        continue;
+      }
       // If the new tab cannot be shown the phone is told, rather than left with a frozen picture.
       if (contents) this.start(cast.viewer, cast.instanceId).then(() => cast.viewer.pageChanged?.(), error => cast.viewer.push({type: 'stopped', reason: error.message}));
       else {

@@ -138,6 +138,12 @@ function keyedPage(body, key) {
   return String(body).replace('href="/viewer.css"', `href="/viewer.css?k=${key}"`).replace('src="/viewer.js"', `src="/viewer.js?k=${key}"`);
 }
 
+// The size a phone asks its pages to be laid out at, in page pixels. Anything unusable counts as "no wish".
+function cleanView(value) {
+  const width = Number(value?.width), height = Number(value?.height);
+  return Number.isFinite(width) && Number.isFinite(height) && width >= 240 && width <= 4000 && height >= 240 && height <= 4000 ? {width: Math.round(width), height: Math.round(height)} : null;
+}
+
 // instances(): [{id, name, status, title}] for the list shown on the phone.
 // cast: {start(viewer, instanceId), signal(viewerId, data), stop(viewerId)}; viewer = {id, localAddress, remoteAddress, send(data), end(reason)}.
 class LanAccess {
@@ -324,7 +330,7 @@ class LanAccess {
   }
   accept(ws, request) {
     const viewer = {
-      id: crypto.randomUUID(), watching: null, closed: false, page: '', second: 0, count: 0,
+      id: crypto.randomUUID(), watching: null, closed: false, page: '', second: 0, count: 0, view: null,
       remoteAddress: plainAddress(request.socket.remoteAddress), localAddress: plainAddress(request.socket.localAddress),
       push: message => { if (ws.readyState === 1) ws.send(JSON.stringify(message)); },
       // What the casting page says goes to the phone; its hidden local name becomes this computer's address on the phone's network.
@@ -348,11 +354,16 @@ class LanAccess {
           if (!this.cast) throw Error('画面转发还没有准备好');
           leave();
           viewer.watching = message.id;
+          viewer.view = cleanView(message.view);
           viewer.page = '';
           await this.cast.start(viewer, message.id);
           this.pushPage(viewer);
         } else if (message.type === 'signal' && viewer.watching && message.data && typeof message.data === 'object') {
           this.cast?.signal(viewer.id, rewriteCandidate(message.data, viewer.remoteAddress));
+        } else if (message.type === 'view' && viewer.watching) {
+          // The size of the phone's screen, for laying out the page; nothing (or an unusable size) means the computer's own layout.
+          viewer.view = cleanView(message);
+          this.cast?.viewport?.(viewer.id);
         } else if (message.type === 'input' && viewer.watching) {
           // Taps, swipes and typing from one phone: a few hundred a second is far more than a hand produces.
           const second = Math.floor(Date.now() / 1000);
@@ -372,4 +383,4 @@ class LanAccess {
     viewer.push({type: 'hello', instances: this.list()});
   }
 }
-module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND};
+module.exports = {LanAccess, loadSettings, saveSettings, normalizeSettings, privateAddress, plainAddress, lanAddresses, rewriteCandidate, cleanView, COOKIE, MAX_VIEWERS, MAX_INPUTS_PER_SECOND};

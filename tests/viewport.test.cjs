@@ -42,3 +42,21 @@ test('grid previews lay out exactly like normal browsing and only shrink the ren
  const fixed=viewport.tileMetrics({...env,width:1266,height:626},{width:400,height:250},{width:1000,height:700});
  assert.deepEqual([fixed.width,fixed.height],[1000,626]);
 });
+
+// 手机访问：手机在用实例时，页面按手机屏幕的大小排版。它只是再加一道上限，仍是 1:1、不缩放，屏幕尺寸不变。
+test('a phone-sized cap narrows the view like a fixed viewport does, without scaling and without changing the screen',()=>{
+ const host={x:300,y:60,width:1600,height:900},cap={width:645,height:1084};
+ // The cap limits the width; the height is limited by the area (900), then by the configured screen (720 - browser chrome).
+ const shown=viewport.presentedBounds(env,host,cap);
+ assert.deepEqual([shown.width,shown.height],[645,720-viewport.BROWSER_CHROME_HEIGHT]);
+ assert.equal(shown.x,300+Math.floor((1600-645)/2),'centred in the browsing area');
+ const metrics=viewport.deviceMetrics(env,shown);
+ assert.deepEqual([metrics.width,metrics.height,metrics.scale,metrics.deviceScaleFactor,metrics.screenWidth,metrics.screenHeight],[645,640,1,1.25,1280,720]);
+ // Without a simulated screen only the area and the cap count.
+ const plain=viewport.presentedBounds({},host,cap);
+ assert.deepEqual([plain.width,plain.height],[645,900]);
+ // A cap larger than what the environment allows changes nothing, and no cap is the old behaviour.
+ assert.deepEqual(viewport.presentedBounds(env,host,{width:5000,height:5000}),viewport.presentedBounds(env,host));
+ assert.deepEqual(viewport.presentedBounds(env,host,null),viewport.presentedBounds(env,host));
+ assert.deepEqual(viewport.presentedBounds(env,host,{width:0,height:NaN}),viewport.presentedBounds(env,host),'an unusable cap is ignored');
+});

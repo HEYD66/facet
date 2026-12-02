@@ -30,10 +30,14 @@ function limits(env){
  return fixed||{width:Infinity,height:Infinity};
 }
 // Native page view bounds inside `host`, in the same coordinate space as `host`.
-function presentedBounds(env,host={}){
+// `cap` ({width,height}, optional) limits the view further, the same way a fixed viewport does: while a phone
+// is using the instance (手机访问), its pages are laid out at the size of the phone's screen, still 1:1 and
+// without scaling, as if the browser window had been made that narrow.
+function presentedBounds(env,host={},cap=null){
  const x=Math.round(Number(host.x)||0),y=Math.round(Number(host.y)||0);
  const width=Math.max(1,Math.round(Number(host.width)||1)),height=Math.max(1,Math.round(Number(host.height)||1));
- const max=limits(env),w=Math.max(1,Math.min(width,Math.floor(max.width))),h=Math.max(1,Math.min(height,Math.floor(max.height)));
+ const max=limits(env),capWidth=Number(cap?.width)>0?Number(cap.width):Infinity,capHeight=Number(cap?.height)>0?Number(cap.height):Infinity;
+ const w=Math.max(1,Math.min(width,Math.floor(max.width),Math.floor(capWidth))),h=Math.max(1,Math.min(height,Math.floor(max.height),Math.floor(capHeight)));
  return {x:x+Math.floor((width-w)/2),y:y+Math.floor((height-h)/2),width:w,height:h};
 }
 function screenMetrics(env){

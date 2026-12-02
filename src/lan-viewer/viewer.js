@@ -1,12 +1,19 @@
 'use strict';
 // 手机访问页面。和电脑上的千面保持一条 WebSocket：拿实例名单、交换建立连接用的信令、把手上的操作发过去；
 // 画面和声音通过 WebRTC 从电脑直接送过来。
+// 排版：手机把自己屏幕的大小告诉电脑，实例的页面就按这个大小排版（像把浏览器窗口拉窄），所以字不会小得看不清。
 // 操作：在画面上点一下就是在页面上点一下；按住滑动是滚动页面；键盘按钮打开一个输入框，里面的字随打随输入到页面里。
 (() => {
   const $ = id => document.getElementById(id);
   const home = $('home'), stage = $('stage'), video = $('video'), list = $('instances');
   let socket = null, peer = null, watching = null, instances = [], attempts = 0, described = false, queued = [], closedFor = '', connections = 0;
-  let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0;
+  let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0, sentView = '', viewTimer = 0;
+  // How the page is laid out for this phone. The number is how many page pixels one point of the phone's screen
+  // stands for: more of them means smaller but sharper text. 0 keeps the layout of the computer's window.
+  const LAYOUTS = [[1.5, '手机排版'], [2, '手机排版 · 小字'], [1, '手机排版 · 大字'], [0, '电脑的排版']];
+  let layout = 0;
+  // Nothing saved yet means the first entry; only a saved choice can select the computer's layout.
+  try { const saved = localStorage.getItem('facet-layout'); if (saved !== null) layout = Math.max(0, LAYOUTS.findIndex(row => String(row[0]) === saved)); } catch {}
 
   // The key this page was opened with, if it is still in the address. It is also sent when the channel to the
   // computer is opened, so the page works in a browser that keeps no cookies. When the browser did keep the cookie,
@@ -63,7 +70,9 @@
     fit();
     notice('正在接通画面…');
     render();
-    send({type: 'watch', id});
+    const view = viewSize();
+    sentView = JSON.stringify(view);
+    send({type: 'watch', id, view});
   }
   function leave(message) {
     if (watching) send({type: 'leave'});
@@ -101,7 +110,7 @@
         if (peer !== connection) return;
         if (connection.connectionState === 'connected') notice('');
         // The picture is asked for again; the list stays reachable through the back button.
-        if (connection.connectionState === 'failed' && watching) { notice('画面断开，正在重新接通…'); send({type: 'watch', id: watching}); }
+        if (connection.connectionState === 'failed' && watching) { notice('画面断开，正在重新接通…'); send({type: 'watch', id: watching, view: viewSize()}); }
       };
       await connection.setRemoteDescription(data.description);
       if (peer !== connection) return;
@@ -126,7 +135,7 @@
   }
   function connect() {
     socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + (key ? '?k=' + encodeURIComponent(key) : ''));
-    socket.onopen = () => { attempts = 0; closedFor = ''; status('已连接'); render(); if (watching) send({type: 'watch', id: watching}); };
+    socket.onopen = () => { attempts = 0; closedFor = ''; status('已连接'); render(); if (watching) send({type: 'watch', id: watching, view: viewSize()}); };
     socket.onmessage = event => { let message; try { message = JSON.parse(event.data); } catch { return; } receive(message); };
     socket.onclose = () => {
       closePeer();
@@ -285,6 +294,32 @@
     if (url) send({type: 'nav', action: 'go', url});
     panel('');
   });
+  // The size the page should be laid out at: the part of this screen the picture can use, in page pixels.
+  // It is taken from the page's own size, which stays the same while the on-screen keyboard is open, so opening
+  // the keyboard does not make the page on the computer jump to another layout.
+  function viewSize() {
+    const scale = LAYOUTS[layout][0];
+    if (!scale) return null;
+    const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight - $('bar').offsetHeight;
+    return width > 0 && height > 0 ? {width: Math.round(width * scale), height: Math.round(height * scale)} : null;
+  }
+  function tellView() {
+    if (!watching) return;
+    const view = viewSize(), text = JSON.stringify(view);
+    if (text === sentView) return;
+    sentView = text;
+    send({type: 'view', ...(view || {})});
+  }
+  // Turning the phone changes the size; a short wait lets the rotation finish first.
+  addEventListener('resize', () => { clearTimeout(viewTimer); viewTimer = setTimeout(tellView, 250); });
+  $('layout').addEventListener('click', () => {
+    layout = (layout + 1) % LAYOUTS.length;
+    try { localStorage.setItem('facet-layout', String(LAYOUTS[layout][0])); } catch {}
+    notice(LAYOUTS[layout][1]);
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => notice(''), 2000);
+    tellView();
+  });
   // The on-screen keyboard covers the lower part of the page on some phones without making the page smaller;
   // the stage is kept to the part that is still visible, so the box being typed in stays in view.
   function fit() {
@@ -301,7 +336,7 @@
   $('sound').addEventListener('click', () => play());
   // For checks from the computer side: what the page currently has.
   window.facetLan = {
-    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page}),
+    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0]}),
     // Where a point of the picture (fractions of its width and height) is on this screen.
     point: (x, y) => { const at = locate(innerWidth / 2, video.getBoundingClientRect().top + video.getBoundingClientRect().height / 2); return at ? {x: at.left + x * at.width, y: at.top + y * at.height, width: at.width, height: at.height} : null; },
     stats: async () => {

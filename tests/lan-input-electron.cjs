@@ -27,6 +27,7 @@ app.whenReady().then(async()=>{try{
  await c.start(a.id);const wc=()=>c.runtimes.get(a.id).view.webContents,remote=code=>wc().executeJavaScript(code);
  await ui(`localOpen.add(${JSON.stringify(a.id)});route('browser',${JSON.stringify(a.id)})`);await wait(()=>wc().getTitle()==='input page','instance page');
  closeLan=installLanAccess(c,root,{host:'127.0.0.1'});access=c.lanAccess;cast=access.cast;await access.save({enabled:true});
+ const desktop=await remote('[innerWidth,innerHeight]'),ratio=await remote('devicePixelRatio'),screenBefore=await remote('[screen.width,screen.height]');assert(desktop[0]>700,'the page starts at the size of the computer window: '+desktop);
  const {port,key}=access.settings,entry='http://127.0.0.1:'+port;
 
  phone=new BrowserWindow({width:420,height:780,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone-input'}});
@@ -35,8 +36,25 @@ app.whenReady().then(async()=>{try{
  await tapUi('document.querySelector("#instances button").click()');
  await wait(async()=>{const s=await look('facetLan.state()');return s.peer==='connected'&&s.width>0&&s.playing;},'picture on the phone');
  await wait(()=>look('!!facetLan.state().page'),'page state on the phone');
- // 手指（这里是鼠标）在手机画面上的动作。位置用页面里的坐标给出，换算成手机屏幕上的点。
  const size=()=>remote('[innerWidth,innerHeight]');
+ const picture=async label=>{try{await wait(async()=>{const s=await look('facetLan.state()');return s.peer==='connected'&&s.width>0&&s.playing;},label,160);}catch(error){const caster=await cast.window?.webContents.executeJavaScript('[...casts.values()].map(x=>[x.connection.connectionState,x.connection.iceConnectionState,...x.stream.getTracks().map(t=>t.kind+":"+t.readyState+(t.muted?":muted":""))])').catch(e=>e.message);throw Error(error.message+'; phone='+JSON.stringify(await look('facetLan.state()'))+' caster='+JSON.stringify(caster)+' casts='+cast.casts.size+' page='+JSON.stringify(await size())+' stage hidden='+await look('document.getElementById("stage").hidden')+' status='+await look('document.getElementById("status").textContent'));}};
+ // 手机在看的时候，页面按手机屏幕的大小排版：宽和高是手机报来的大小，但不超过电脑上浏览区域能给的大小；1:1，不缩放。
+ const fitted=async()=>{const view=(await look('facetLan.state()')).view;assert(view&&view.width>300,'the phone told its size');return [Math.min(view.width,c.bounds.width),Math.min(view.height,c.bounds.height)];};
+ const phoneSize=await fitted();await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'the page is laid out at the size of the phone screen');
+ await picture('picture at the phone size');await sleep(1200);
+ assert(phoneSize[0]<desktop[0]);assert.equal(await remote('devicePixelRatio'),ratio,'only the size changes: the pixel ratio the page reports stays as it was');assert.deepEqual(await remote('[screen.width,screen.height]'),screenBefore,'and so does the screen it reports');
+ const bounds=c.runtimes.get(a.id).view.getBounds();assert.deepEqual([bounds.width,bounds.height],phoneSize);
+ await wait(async()=>{const s=await look('facetLan.state()');return Math.abs(s.width/s.height-phoneSize[0]/phoneSize[1])<0.03;},'the picture has the shape of the page');
+ // 换字号：一个手机点代表更多的页面像素，页面就更宽、字更小更清楚。
+ await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,2);const smaller=await fitted();assert(smaller[0]>=phoneSize[0]);
+ await wait(async()=>JSON.stringify(await size())===JSON.stringify(smaller),'the page follows another text size');
+ await tapUi('document.getElementById("layout").click()');await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,0);
+ await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'the computer layout on request');await picture('picture at the computer size');await sleep(1200);
+ assert.equal(await remote('devicePixelRatio'),ratio,'the pixel ratio also stays while the picture is taken at the computer size');
+ await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,1.5);await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'back to the standard size');await sleep(300);
+ pass(`While the phone watches, the page is laid out for the phone screen (${desktop.join('x')} on the computer -> ${phoneSize.join('x')} for this phone; ${smaller.join('x')} with small text); the pixel ratio (${ratio}) and the screen size it reports do not change`);
+
+ // 手指（这里是鼠标）在手机画面上的动作。位置用页面里的坐标给出，换算成手机屏幕上的点。
  const spot=async(x,y)=>{const [w,h]=await size();const p=await look(`facetLan.point(${x/w},${y/h})`);assert(p,'picture is on the phone screen');return {x:Math.round(p.x),y:Math.round(p.y),scale:p.height/h};};
  const press=async(x,y)=>{const p=await spot(x,y);phone.webContents.sendInputEvent({type:'mouseMove',x:p.x,y:p.y});phone.webContents.sendInputEvent({type:'mouseDown',x:p.x,y:p.y,button:'left',clickCount:1});await sleep(40);phone.webContents.sendInputEvent({type:'mouseUp',x:p.x,y:p.y,button:'left',clickCount:1});return p;};
  const logged=()=>remote('log');
@@ -76,6 +94,7 @@ app.whenReady().then(async()=>{try{
  // 实例不显示在电脑上时照样能操作，电脑上的键盘焦点不被抢走。
  await ui(`route('settings')`);await wait(()=>!c.runtimes.get(a.id).view.getVisible(),'instance not shown on the computer');
  await remote('scrollTo(0,0);log.length=0;document.getElementById("t").value="";document.activeElement.blur()');await sleep(300);
+ assert.deepEqual(await size(),phoneSize,'the page keeps the phone size while it is not shown on the computer');
  await press(280,150);const hiddenClick=await wait(async()=>(await logged()).find(row=>row[0]==='click'&&row[1]==='b'),'tap while the instance is not shown');assert(Math.abs(hiddenClick[2]-280)<=slack&&Math.abs(hiddenClick[3]-150)<=slack);
  await press(350,236);await wait(()=>remote('document.activeElement&&document.activeElement.id==="t"'),'caret while not shown');
  await tapUi('document.getElementById("keyboard").click()');phone.webContents.focus();await phone.webContents.insertText('不在屏幕上');
@@ -104,7 +123,18 @@ app.whenReady().then(async()=>{try{
  assert.equal(BrowserWindow.getFocusedWindow()?.id??null,phone.id,'the test itself focused the phone window for typing');assert.notEqual(focusedBefore,undefined);
  await tapUi('document.getElementById("back").click()');await wait(()=>look('!document.getElementById("home").hidden'),'back to the list');await wait(()=>cast.casts.size===0,'cast ended');
  await wait(async()=>!(await remote('document.hasFocus()')),'after the phone left, the page that is not shown no longer counts as the one in use');
- pass('When the phone leaves, the page goes back to its normal state');
+ await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'after the phone left, the page is back at the size of the computer window');
+ // 实例没显示在电脑上时手机再进来：页面照样按手机的大小排版，离开后再恢复。
+ await tapUi('document.querySelector("#instances button").click()');await wait(async()=>{const s=await look('facetLan.state()');return s.peer==='connected'&&s.width>0&&s.playing;},'picture again');
+ await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'phone size while the instance is not shown');assert.equal(await remote('devicePixelRatio'),ratio);
+ // 给没显示的页面换大小时，会把它在窗口右边缘露出一列像素片刻；之后它必须重新隐藏，不能留在设置页上面。
+ await sleep(500);assert.equal(c.runtimes.get(a.id).view.getVisible(),false,'the page of an instance that is not shown must not stay visible on the computer');
+ await wait(async()=>{const s=await look('facetLan.state()');return Math.abs(s.width/s.height-phoneSize[0]/phoneSize[1])<0.03;},'the picture has the shape of the page again');
+ await tapUi('document.getElementById("back").click()');await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'back at the computer size again');await sleep(500);assert.equal(c.runtimes.get(a.id).view.getVisible(),false);
+ // 手机刚走又立刻回来、再走：两次改大小不会撞在一起把页面留在屏幕上。
+ await tapUi('document.querySelector("#instances button").click()');await sleep(60);await tapUi('document.getElementById("back").click()');await sleep(60);await tapUi('document.querySelector("#instances button").click()');await sleep(80);await tapUi('document.getElementById("back").click()');
+ await wait(()=>cast.casts.size===0&&cast.starting.size===0,'quiet again');await sleep(900);assert.equal(c.runtimes.get(a.id).view.getVisible(),false,'still hidden after coming and going quickly');await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'computer size after coming and going quickly');
+ pass(`When the phone leaves, the page goes back to its normal state and to the size of the computer window (${desktop.join('x')}), also when the instance is not shown on the computer`);
 }catch(e){errors.push(e.stack);console.error(e);}finally{
  try{await closeLan?.();await c?.closeAll();}catch(e){errors.push(e.stack);}
  for(const w of [phone,win])try{w?.destroy();}catch{}
