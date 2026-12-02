@@ -103,6 +103,9 @@ function clearReorderVisuals(){
   el.classList.remove('dragging','drop-before','drop-after','grid-drop-before','grid-drop-after');
  });
 }
+// 拖到另一个标签或格子上就占它的位置：目标排在被拖项前面就插到它前面，排在后面就插到它后面，指针不必越过目标的中线。
+// 任何一项不在当前顺序里时，退回按指针所在的半边判断。
+function reorderDropSide(ids,dragId,targetId,firstHalf){const from=ids.indexOf(dragId),to=ids.indexOf(targetId);if(from<0||to<0||from===to)return firstHalf?'before':'after';return to<from?'before':'after';}
 async function commitReorder(dragId,targetId,position,ids){
  if(dragReorderBusy||!dragId||!targetId||dragId===targetId||!ids.includes(dragId)||!ids.includes(targetId))return;
  const from=ids.indexOf(dragId),to=ids.indexOf(targetId);
@@ -145,7 +148,7 @@ document.addEventListener('dragover',e=>{
   const tab=e.target.closest?.('#tabs .tab[data-tab-id]');
   if(!tab||tab.dataset.tabId===dragReorderState.id)return;
   e.preventDefault();e.dataTransfer.dropEffect='move';
-  const r=tab.getBoundingClientRect(),pos=e.clientX<r.left+r.width/2?'before':'after';
+  const r=tab.getBoundingClientRect(),pos=reorderDropSide(runningTabs().map(x=>x.id),dragReorderState.id,tab.dataset.tabId,e.clientX<r.left+r.width/2);
   document.querySelectorAll('#tabs .tab.drop-before,#tabs .tab.drop-after').forEach(el=>{if(el!==tab)el.classList.remove('drop-before','drop-after');});
   tab.classList.toggle('drop-before',pos==='before');tab.classList.toggle('drop-after',pos==='after');
   dragReorderState.targetId=tab.dataset.tabId;dragReorderState.position=pos;
@@ -155,7 +158,7 @@ document.addEventListener('dragover',e=>{
   const tile=e.target.closest?.('.grid-tile[data-grid-id]');
   if(!tile||tile.dataset.gridId===dragReorderState.id)return;
   e.preventDefault();e.dataTransfer.dropEffect='move';
-  const r=tile.getBoundingClientRect(),pos=e.clientX<r.left+r.width/2?'before':'after';
+  const r=tile.getBoundingClientRect(),pos=reorderDropSide(gridRows().map(x=>x.id),dragReorderState.id,tile.dataset.gridId,e.clientX<r.left+r.width/2);
   document.querySelectorAll('.grid-tile.grid-drop-before,.grid-tile.grid-drop-after').forEach(el=>{if(el!==tile)el.classList.remove('grid-drop-before','grid-drop-after');});
   tile.classList.toggle('grid-drop-before',pos==='before');tile.classList.toggle('grid-drop-after',pos==='after');
   dragReorderState.targetId=tile.dataset.gridId;dragReorderState.position=pos;
