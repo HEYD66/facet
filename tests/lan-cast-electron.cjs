@@ -50,12 +50,22 @@ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'lan-access.json'),'utf8'
  phone=new BrowserWindow({width:420,height:780,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone'}});
  // 手机浏览器用的是普通的 WebRTC 设置；应用给自己每个页面加的防旁路策略不适用于手机。
  phone.webContents.setWebRTCIPHandlingPolicy('default');const tap=code=>phone.webContents.executeJavaScript(code,true),look=code=>phone.webContents.executeJavaScript(code);
- await phone.loadURL(entry+'/').catch(()=>{});assert.match(await look('document.body.innerText'),/用手机扫描那里的二维码/);
- await phone.loadURL(entry+'/?k='+key);assert.equal(phone.webContents.getURL(),entry+'/');
+ await phone.loadURL(entry+'/').catch(()=>{});assert.match(await look('document.body.innerText'),/无法打开：地址里没有访问密钥/);
+ // 真手机是从扫码工具或聊天里点开地址的，对浏览器来说这是「别的站点带过来的访问」，刚存下的 Cookie 在这种访问里可能不被带上。
+ // 所以这里不直接打开地址，而是从另一个来源的页面点链接过去；并且先试浏览器完全不留 Cookie 的情况。
+ const viaLink=async()=>{await phone.loadURL('data:text/html,'+encodeURIComponent(`<title>elsewhere</title><a id="go" href="${entry}/?k=${key}">open</a>`));await tap('document.getElementById("go").click()');await wait(()=>look('typeof facetLan==="object"&&facetLan.state().connected&&document.querySelectorAll("#instances button").length===1'),'viewer page opened through a link from another site');};
+ const listed=()=>look('typeof facetLan==="object"&&facetLan.state().connected&&document.querySelectorAll("#instances button").length===1');
+ phone.webContents.session.webRequest.onHeadersReceived((details,callback)=>{const headers={...details.responseHeaders};for(const name of Object.keys(headers))if(name.toLowerCase()==='set-cookie')delete headers[name];callback({responseHeaders:headers});});
+ await viaLink();await sleep(400);assert.equal(phone.webContents.getURL(),entry+'/?k='+key,'without a cookie the key stays in the address, so a reload still works');
+ assert.deepEqual(await phone.webContents.session.cookies.get({}),[]);phone.webContents.reload();await sleep(300);await wait(listed,'reload without cookies');
+ phone.webContents.session.webRequest.onHeadersReceived(null);
+ await viaLink();await wait(()=>phone.webContents.getURL()===entry+'/','with the cookie kept the key leaves the address bar');
+ const kept=await phone.webContents.session.cookies.get({});assert.deepEqual(kept.map(x=>[x.name,x.httpOnly,x.sameSite]),[['facet_lan',true,'lax']]);
+ phone.webContents.reload();await sleep(300);await wait(listed,'reload with the cookie');
  await wait(()=>look('facetLan.state().connected&&document.querySelectorAll("#instances button").length===1'),'instance list on the phone');
  assert.deepEqual(await look('[...document.querySelectorAll("#instances button")].map(b=>[b.querySelector("b").textContent,b.querySelector("small").textContent])'),[[a.name,'first page']]);
  assert.equal(access.uiSnapshot().viewers,1);
- pass('Without the key the phone gets instructions only; with it the key leaves the address bar and the list shows the running instance with its page title, not the stopped one');
+ pass('Without the key the phone is told why it cannot enter. Opened through a link from another site the page works, with cookies and without; with the cookie kept the key leaves the address bar. The list shows the running instance with its page title, not the stopped one');
 
  const stats=()=>look('facetLan.stats()'),state=()=>look('facetLan.state()');
  const flowing=async(label,ms=2000)=>{const before=await stats();await sleep(ms);const after=await stats();const frames=after.frames-before.frames;if(frames<ms/1000*10)assert.fail(label+': only '+frames+' frames in '+ms+' ms; phone='+JSON.stringify(await state())+' caster='+JSON.stringify(await cast.window?.webContents.executeJavaScript('[...casts.values()].map(x=>[x.connection.connectionState,x.connection.iceConnectionState,...x.stream.getTracks().map(t=>t.kind+":"+t.readyState+(t.muted?":muted":""))])').catch(e=>e.message))+' view='+JSON.stringify({visible:c.runtimes.get(a.id).view.getVisible(),bounds:c.runtimes.get(a.id).view.getBounds(),title:wc().getTitle()}));return {frames,audio:after.audioPackets-before.audioPackets};};

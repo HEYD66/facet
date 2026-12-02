@@ -118,7 +118,24 @@ async function choosePort(host) {
   }
   throw Error('无法为手机访问分配端口');
 }
-const DENIED = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>千面 · 手机访问</title><body style="font:16px/1.6 system-ui,sans-serif;margin:32px;color:#222"><h1 style="font-size:20px">无法打开</h1><p>请在电脑上的千面里打开「应用设置 → 手机访问」，用手机扫描那里的二维码，或打开那里显示的完整地址。</p></body></html>';
+// Why a visitor is turned away. The visitor is told on the page it gets, and the reason goes to the application log,
+// so "it does not open" can be answered from either side.
+const REASONS = {
+  address: ['这部设备不在电脑所在的局域网里', '手机要和电脑连在同一个 Wi-Fi 或局域网，并且访问这个地址时不能走代理或 VPN。'],
+  host: ['地址不对', '请用电脑上千面「应用设置 → 手机访问」里显示的完整地址打开：数字地址加端口，不能用域名。'],
+  nokey: ['地址里没有访问密钥', '请扫描电脑上千面「应用设置 → 手机访问」里的二维码，或输入那里显示的完整地址，包括 ?k= 后面的一段。'],
+  badkey: ['访问密钥不对', '密钥可能已经更换。请重新扫描电脑上千面「应用设置 → 手机访问」里的二维码。'],
+  page: ['没有这个页面', '请扫描电脑上千面「应用设置 → 手机访问」里的二维码。']
+};
+const DENIED_HEADERS = {...HEADERS, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+function deniedPage(reason) {
+  const [title, advice] = REASONS[reason] || REASONS.page;
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>千面 · 手机访问</title><body style="font:16px/1.6 system-ui,sans-serif;margin:32px;color:#222"><h1 style="font-size:20px">无法打开：${title}</h1><p>${advice}</p></body></html>`;
+}
+// The page's own files are asked for with the key in their address as well, for browsers that keep no cookies.
+function keyedPage(body, key) {
+  return String(body).replace('href="/viewer.css"', `href="/viewer.css?k=${key}"`).replace('src="/viewer.js"', `src="/viewer.js?k=${key}"`);
+}
 
 // instances(): [{id, name, status, title}] for the list shown on the phone.
 // cast: {start(viewer, instanceId), signal(viewerId, data), stop(viewerId)}; viewer = {id, localAddress, remoteAddress, send(data), end(reason)}.
@@ -139,6 +156,7 @@ class LanAccess {
     this.listening = false;
     this.error = '';
     this.timer = null;
+    this.denials = new Map();
   }
   // What the settings card needs. The key is only handed out inside the addresses, and those only exist while the entry is open.
   uiSnapshot() {
@@ -229,41 +247,61 @@ class LanAccess {
     catch { return []; }
   }
   // Who is asking, by what name, and with which key.
-  admitted(request) {
+  // Who is asking and whether they hold the key: in the address (?k=) or in the cookie from an earlier visit.
+  admitted(request, url) {
     const remote = request.socket.remoteAddress;
-    if (!privateAddress(remote)) return {ok: false, status: 403};
+    if (!privateAddress(remote)) return {ok: false, reason: 'address'};
     const host = /^(\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d{1,5})$/.exec(String(request.headers.host || ''));
-    if (!host || Number(host[2]) !== this.settings.port || (host[1] !== 'localhost' && !privateAddress(host[1]))) return {ok: false, status: 403};
-    return {ok: true, host: host[0], authorized: sameText(cookieValue(request.headers.cookie, COOKIE), this.settings.key)};
+    if (!host || Number(host[2]) !== this.settings.port || (host[1] !== 'localhost' && !privateAddress(host[1]))) return {ok: false, reason: 'host'};
+    const given = url.searchParams.get('k'), cookie = cookieValue(request.headers.cookie, COOKIE);
+    const byKey = given !== null && sameText(given, this.settings.key), byCookie = sameText(cookie, this.settings.key);
+    return {ok: true, host: host[0], authorized: byKey || byCookie, byKey, byCookie, reason: byKey || byCookie ? '' : given !== null || cookie ? 'badkey' : 'nokey'};
+  }
+  // One line in the application log per visitor and reason, at most every half minute.
+  refused(request, reason) {
+    const remote = plainAddress(request.socket.remoteAddress) || '未知地址', mark = remote + ' ' + reason, now = Date.now();
+    if (now - (this.denials.get(mark) || 0) < 30000) return;
+    if (this.denials.size > 200) this.denials.clear();
+    this.denials.set(mark, now);
+    this.log(`手机访问：没有让 ${remote} 进来（${(REASONS[reason] || REASONS.page)[0]}）`, 'WARN');
   }
   handle(request, response) {
-    const deny = (status = 403) => { response.writeHead(status, {...HEADERS, 'content-type': 'text/html; charset=utf-8'}); response.end(DENIED); };
+    const deny = (status, reason) => { this.refused(request, reason); response.writeHead(status, DENIED_HEADERS); response.end(request.method === 'HEAD' ? undefined : deniedPage(reason)); };
     let url;
-    try { url = new URL(request.url, 'http://facet.invalid'); } catch { return deny(400); }
-    const who = this.admitted(request);
-    if (!who.ok) return deny(who.status);
-    if (request.method !== 'GET' && request.method !== 'HEAD') return deny(405);
-    // The key in the address is traded for a cookie once, so it does not stay in the address bar or the history.
-    if (url.pathname === '/' && url.searchParams.has('k')) {
-      if (!sameText(url.searchParams.get('k'), this.settings.key)) return deny();
-      response.writeHead(302, {...HEADERS, location: '/', 'set-cookie': `${COOKIE}=${this.settings.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`});
-      return response.end();
+    try { url = new URL(request.url, 'http://facet.invalid'); } catch { return deny(400, 'page'); }
+    const who = this.admitted(request, url);
+    if (!who.ok) return deny(403, who.reason);
+    if (request.method !== 'GET' && request.method !== 'HEAD') return deny(405, 'page');
+    if (!who.authorized) return deny(403, who.reason);
+    const headers = {...HEADERS};
+    // The page asks this once to learn whether the browser kept the cookie; if so it takes the key out of the address bar.
+    if (url.pathname === '/check') {
+      response.writeHead(200, {...headers, 'content-type': 'application/json; charset=utf-8'});
+      return response.end(request.method === 'HEAD' ? undefined : JSON.stringify({cookie: who.byCookie}));
     }
-    if (!who.authorized) return deny();
     const file = FILES[url.pathname];
-    if (!file) return deny(404);
+    if (!file) return deny(404, 'page');
     let body;
-    try { body = fs.readFileSync(path.join(VIEWER_DIR, file[0])); } catch { return deny(500); }
-    response.writeHead(200, {...HEADERS, 'content-type': file[1]});
+    try { body = fs.readFileSync(path.join(VIEWER_DIR, file[0])); } catch { return deny(500, 'page'); }
+    // Opened with the key in the address: the page is given at once, and the key is also kept as a cookie for later
+    // visits. There is no redirect to an address without the key on purpose: when a link is opened from another
+    // application (a QR scanner, a chat), browsers hold back a cookie set a moment ago, and the phone would be
+    // turned away although it had the right key.
+    if (url.pathname === '/' && who.byKey) {
+      headers['set-cookie'] = `${COOKIE}=${this.settings.key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`;
+      body = keyedPage(body, this.settings.key);
+    }
+    response.writeHead(200, {...headers, 'content-type': file[1]});
     response.end(request.method === 'HEAD' ? undefined : body);
   }
   upgrade(request, socket, head) {
     const refuse = status => { try { socket.write(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\n\r\n`); } catch {} socket.destroy(); };
-    const who = this.admitted(request);
-    let pathname = '';
-    try { pathname = new URL(request.url, 'http://facet.invalid').pathname; } catch {}
+    let url;
+    try { url = new URL(request.url, 'http://facet.invalid'); } catch { return refuse(400); }
+    const who = this.admitted(request, url);
+    if (!who.ok || !who.authorized) { this.refused(request, who.reason); return refuse(403); }
     // A page from another site must not be able to open this channel with the phone's cookie.
-    if (!who.ok || !who.authorized || pathname !== '/ws' || request.headers.origin !== 'http://' + who.host) return refuse(403);
+    if (url.pathname !== '/ws' || request.headers.origin !== 'http://' + who.host) return refuse(403);
     if (!this.sockets || this.viewers.size >= MAX_VIEWERS) return refuse(503);
     this.sockets.handleUpgrade(request, socket, head, ws => this.accept(ws, request));
   }

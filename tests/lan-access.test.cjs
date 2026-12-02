@@ -20,9 +20,9 @@ function get(port, pathname, headers = {}, method = 'GET') {
   });
 }
 // Resolves with the socket and a reader that waits for the next message of a type.
-function open(port, key, {origin, cookie} = {}) {
+function open(port, key, {origin, cookie, path: pathname = '/ws'} = {}) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {headers: {cookie: cookie ?? `${COOKIE}=${key}`}, origin: origin ?? `http://127.0.0.1:${port}`});
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${pathname}`, {headers: {cookie: cookie ?? `${COOKIE}=${key}`}, origin: origin ?? `http://127.0.0.1:${port}`});
     const inbox = [], waiting = [];
     socket.on('message', raw => {
       const message = JSON.parse(String(raw));
@@ -91,8 +91,8 @@ test('候选地址里的 .local 隐藏名换成双方实际通信的地址，其
   assert.equal(rewriteCandidate(description, '192.168.1.20'), description);
 });
 
-test('开启后才监听；没有密钥、密钥不对、用域名访问、从公网来访都进不来；密钥只用一次换成 Cookie', async t => {
-  const {access, file} = setup(t);
+test('开启后才监听；没有密钥、密钥不对、用域名访问、从公网来访都进不来，并说明原因', async t => {
+  const lines = [], {access, file} = setup(t, {log: (text, level) => lines.push([level, text])});
   const on = await access.save({enabled: true});
   assert.equal(on.running, true);
   const {port, key} = access.settings;
@@ -101,15 +101,19 @@ test('开启后才监听；没有密钥、密钥不对、用域名访问、从�
 
   const bare = await get(port, '/');
   assert.equal(bare.status, 403);
-  assert.match(bare.body, /用手机扫描那里的二维码/);
+  assert.match(bare.body, /无法打开：地址里没有访问密钥/);
+  assert.match(bare.body, /包括 \?k= 后面的一段/);
   assert.equal(bare.headers['set-cookie'], undefined);
-  assert.equal((await get(port, '/?k=' + 'x'.repeat(24))).status, 403);
+  const wrong = await get(port, '/?k=' + 'x'.repeat(24));
+  assert.equal(wrong.status, 403);
+  assert.match(wrong.body, /无法打开：访问密钥不对/);
+  assert.equal(wrong.headers['set-cookie'], undefined);
+  assert.match((await get(port, '/', {cookie: `${COOKIE}=${'y'.repeat(24)}`})).body, /访问密钥不对/, 'a cookie from before the key was changed');
   assert.equal((await get(port, '/viewer.js')).status, 403, 'page files need the key as well');
+  assert.equal((await get(port, '/check')).status, 403);
+  // The reasons are in the application log too, once per visitor and reason.
+  assert.deepEqual(lines.filter(([level]) => level === 'WARN'), [['WARN', '手机访问：没有让 127.0.0.1 进来（地址里没有访问密钥）'], ['WARN', '手机访问：没有让 127.0.0.1 进来（访问密钥不对）']]);
 
-  const entry = await get(port, '/?k=' + key);
-  assert.equal(entry.status, 302);
-  assert.equal(entry.headers.location, '/');
-  assert.match(entry.headers['set-cookie'][0], new RegExp(`^${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict`));
   const cookie = {cookie: `${COOKIE}=${key}`};
   const page = await get(port, '/', cookie);
   assert.equal(page.status, 200);
@@ -125,18 +129,53 @@ test('开启后才监听；没有密钥、密钥不对、用域名访问、从�
   assert.equal((await get(port, '/../main/main.cjs', cookie)).status, 404);
   assert.equal((await get(port, '/', cookie, 'POST')).status, 405);
   // A name instead of an address is how a hostile web page would reach a local server (DNS rebinding).
-  assert.equal((await get(port, '/', {...cookie, host: 'evil.example:' + port})).status, 403);
+  const named = await get(port, '/', {...cookie, host: 'evil.example:' + port});
+  assert.equal(named.status, 403);
+  assert.match(named.body, /无法打开：地址不对/);
   assert.equal((await get(port, '/', {...cookie, host: '127.0.0.1:1'})).status, 403);
   assert.equal((await get(port, '/', {...cookie, host: '8.8.8.8:' + port})).status, 403);
 
   // A visitor from a public address is refused whatever it sends.
   const answer = {};
-  access.handle({url: '/?k=' + key, method: 'GET', headers: {host: '203.0.113.9:' + port}, socket: {remoteAddress: '203.0.113.50'}}, {writeHead(status) { answer.status = status; }, end() {}});
+  access.handle({url: '/?k=' + key, method: 'GET', headers: {host: '203.0.113.9:' + port}, socket: {remoteAddress: '203.0.113.50'}}, {writeHead(status) { answer.status = status; }, end(body) { answer.body = body; }});
   assert.equal(answer.status, 403);
+  assert.match(answer.body, /无法打开：这部设备不在电脑所在的局域网里/);
 
   await access.save({enabled: false});
   assert.equal(access.listening, false);
   await assert.rejects(get(port, '/', cookie), /ECONNREFUSED/);
+});
+
+test('带密钥的地址直接给出页面，不靠跳转和 Cookie：从扫码工具打开、或浏览器不留 Cookie 时也能用', async t => {
+  const {access} = setup(t);
+  await access.save({enabled: true});
+  const {port, key} = access.settings;
+
+  // No cookie is sent with any of these requests, as from a browser that holds it back or keeps none.
+  const entry = await get(port, '/?k=' + key);
+  assert.equal(entry.status, 200, 'no redirect: a phone that drops the cookie on a redirect would be turned away');
+  assert.equal(entry.headers.location, undefined);
+  assert.match(entry.body, /<title>千面 · 手机访问<\/title>/);
+  assert.match(entry.headers['set-cookie'][0], new RegExp(`^${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=`));
+  // The page's own files carry the key in their address.
+  const links = [...entry.body.matchAll(/(?:href|src)="(\/viewer\.[a-z]+[^"]*)"/g)].map(match => match[1]);
+  assert.deepEqual(links, [`/viewer.css?k=${key}`, `/viewer.js?k=${key}`]);
+  for (const link of links) assert.equal((await get(port, link)).status, 200, link);
+  assert.deepEqual(JSON.parse((await get(port, '/check?k=' + key)).body), {cookie: false});
+  const phone = await open(port, key, {cookie: '', path: '/ws?k=' + key});
+  assert.equal((await phone.next('hello')).instances.length, 2);
+  phone.socket.close();
+  await assert.rejects(open(port, key, {cookie: '', path: '/ws?k=' + 'x'.repeat(24)}), error => error.status === 403);
+
+  // With the cookie the browser is recognised without the key; the page then has plain addresses.
+  const cookie = {cookie: `${COOKIE}=${key}`};
+  assert.deepEqual(JSON.parse((await get(port, '/check?k=' + key, cookie)).body), {cookie: true});
+  assert.deepEqual(JSON.parse((await get(port, '/check', cookie)).body), {cookie: true});
+  const later = await get(port, '/', cookie);
+  assert.equal(later.headers['set-cookie'], undefined);
+  assert.equal(later.body.includes('?k='), false);
+  // An old key in the address does not lock out a browser that holds the right cookie.
+  assert.equal((await get(port, '/?k=' + 'x'.repeat(24), cookie)).status, 200);
 });
 
 test('开不起来时开关保存为关闭，原因留给界面显示', async t => {

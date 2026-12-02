@@ -6,6 +6,15 @@
   const home = $('home'), stage = $('stage'), video = $('video'), list = $('instances');
   let socket = null, peer = null, watching = null, instances = [], attempts = 0, described = false, queued = [], closedFor = '', connections = 0;
 
+  // The key this page was opened with, if it is still in the address. It is also sent when the channel to the
+  // computer is opened, so the page works in a browser that keeps no cookies. When the browser did keep the cookie,
+  // the key is taken out of the address bar; otherwise it stays there, so that reloading the page still works.
+  const key = new URLSearchParams(location.search).get('k') || '';
+  if (key) fetch('/check?k=' + encodeURIComponent(key), {credentials: 'same-origin', cache: 'no-store'})
+    .then(response => response.json())
+    .then(answer => { if (answer && answer.cookie) history.replaceState(null, '', '/'); })
+    .catch(() => {});
+
   const status = text => { $('status').textContent = text; };
   const notice = text => { $('notice').textContent = text || ''; $('notice').hidden = !text; };
   const send = message => { if (socket && socket.readyState === 1) socket.send(JSON.stringify(message)); };
@@ -106,7 +115,7 @@
     else if (message.type === 'ended') { closedFor = message.reason || '电脑上已关闭手机访问'; leave(closedFor); }
   }
   function connect() {
-    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + (key ? '?k=' + encodeURIComponent(key) : ''));
     socket.onopen = () => { attempts = 0; closedFor = ''; status('已连接'); render(); if (watching) send({type: 'watch', id: watching}); };
     socket.onmessage = event => { let message; try { message = JSON.parse(event.data); } catch { return; } receive(message); };
     socket.onclose = () => {
