@@ -12,7 +12,7 @@
   const shell = $('shell'), stage = $('stage'), video = $('video'), list = $('instances');
   const VIEWS = ['home', 'tabs', 'ai', 'me'];
   let socket = null, peer = null, watching = null, instances = [], attempts = 0, described = false, queued = [], closedFor = '', connections = 0;
-  let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0, sentView = '', viewTimer = 0;
+  let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0, sentView = '', viewTimer = 0, round;
   // The instance the phone's own pages are about, the one the computer was last told, its tabs, the shortcuts.
   let current = '', told = '', tabsInfo = null, sites = [], editing = false, toastTimer = 0, shown = 'home', fresh = false;
   try { current = localStorage.getItem('facet-instance') || ''; } catch {}
@@ -231,30 +231,43 @@
       try { await video.play(); } catch {}
     }
   }
+  // The computer numbers every picture it starts (n). The answer and the candidates carry the same number, so that
+  // the computer can tell what belongs to a picture it has replaced in the meantime; without that, an answer that
+  // arrives late is taken for the answer to the newer picture and the two sides never connect.
   async function signal(data) {
     if (data.description) {
       closePeer();
-      const connection = peer = new RTCPeerConnection();
+      const connection = peer = new RTCPeerConnection(), n = round = data.n;
       connections++;
       connection.ontrack = event => {
         if (peer !== connection) return;
         if (video.srcObject !== event.streams[0]) { video.srcObject = event.streams[0]; play(); }
       };
-      connection.onicecandidate = event => { if (event.candidate && peer === connection) send({type: 'signal', data: {candidate: event.candidate.toJSON()}}); };
+      connection.onicecandidate = event => { if (event.candidate && peer === connection) send({type: 'signal', data: {candidate: event.candidate.toJSON(), n}}); };
       connection.onconnectionstatechange = () => {
         if (peer !== connection) return;
         if (connection.connectionState === 'connected') notice('');
         // The picture is asked for again; the list stays reachable through the back button.
         if (connection.connectionState === 'failed' && watching) { notice('画面断开，正在重新接通…'); send({type: 'watch', id: watching, view: viewSize()}); }
       };
-      await connection.setRemoteDescription(data.description);
-      if (peer !== connection) return;
-      described = true;
-      for (const candidate of queued.splice(0)) await connection.addIceCandidate(candidate).catch(() => {});
-      const answer = await connection.createAnswer();
-      await connection.setLocalDescription(answer);
-      send({type: 'signal', data: {description: {type: answer.type, sdp: answer.sdp}}});
+      try {
+        await connection.setRemoteDescription(data.description);
+        if (peer !== connection) return;
+        described = true;
+        for (const candidate of queued.splice(0)) await connection.addIceCandidate(candidate).catch(() => {});
+        if (peer !== connection) return;
+        const answer = await connection.createAnswer();
+        if (peer !== connection) return;
+        await connection.setLocalDescription(answer);
+        if (peer !== connection) return;
+        send({type: 'signal', data: {description: {type: answer.type, sdp: answer.sdp}, n}});
+      } catch (error) {
+        // A picture that was replaced while it was being set up fails quietly; only the current one is reported.
+        if (peer === connection) throw error;
+      }
     } else if (data.candidate && peer) {
+      // From a picture that has been replaced.
+      if (data.n !== undefined && data.n !== round) return;
       // Candidates can arrive before the offer has been applied.
       if (described) await peer.addIceCandidate(data.candidate).catch(() => {});
       else queued.push(data.candidate);
@@ -413,7 +426,8 @@
   function showPage(next) {
     page = next;
     let host = '';
-    try { host = next && next.url ? new URL(next.url).host : ''; } catch {}
+    // Shown without a leading "www.": the button is narrow on a phone held upright.
+    try { host = next && next.url ? new URL(next.url).host.replace(/^www\./, '') : ''; } catch {}
     $('host').textContent = host || (next && next.title) || '';
     $('prev').disabled = !(next && next.back);
     $('next').disabled = !(next && next.forward);

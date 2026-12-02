@@ -89,6 +89,8 @@ h2{margin:0;font-size:14px;font-weight:500;color:var(--muted)}
 #where{flex:1!important;min-width:0!important;display:flex;align-items:center;gap:6px;text-align:left;overflow:hidden}
 #name{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
 #host{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9aa7b4;font-size:13px}
+/* 竖着拿的手机上一排放不下：实例名让给网址（用的是哪个实例，首页上写着）；「前进」只在能前进时出现。 */
+@media (max-width:520px){#name{display:none}#next:disabled{display:none}#bar{gap:5px;padding-left:8px;padding-right:8px}#bar button{padding:0 8px}}
 #keyboard[aria-pressed="true"]{border-color:#3ecf8e;color:#3ecf8e}
 #sound{border-color:#3ecf8e!important;color:#3ecf8e}
 #notice{position:absolute;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));margin:0;padding:10px 12px;border-radius:10px;background:rgba(17,22,28,.92);color:#e8edf2;font-size:14px;text-align:center}

@@ -27,7 +27,10 @@ app.whenReady().then(async()=>{try{
  await c.start(a.id);const wc=()=>c.runtimes.get(a.id).view.webContents,remote=code=>wc().executeJavaScript(code);
  await ui(`localOpen.add(${JSON.stringify(a.id)});route('browser',${JSON.stringify(a.id)})`);await wait(()=>wc().getTitle()==='input page','instance page');
  closeLan=installLanAccess(c,root,{host:'127.0.0.1'});access=c.lanAccess;cast=access.cast;await access.save({enabled:true});
- const desktop=await remote('[innerWidth,innerHeight]'),ratio=await remote('devicePixelRatio'),screenBefore=await remote('[screen.width,screen.height]');assert(desktop[0]>700,'the page starts at the size of the computer window: '+desktop);
+ // 「电脑上的排版」= 应用给浏览区域的大小（c.bounds）。应用窗口刚开起来时这个大小还会变一次
+ // （2026-12-02 两次失败：这里量到 970x583，后来没有手机排版时页面是 970x558），所以下面和当时的 c.bounds 比，不和这里量的比。
+ const desktop=await remote('[innerWidth,innerHeight]'),area=()=>[c.bounds.width,c.bounds.height];
+ const ratio=await remote('devicePixelRatio'),screenBefore=await remote('[screen.width,screen.height]');assert(desktop[0]>700,'the page starts at the size of the computer window: '+desktop);
  const {port,key}=access.settings,entry='http://127.0.0.1:'+port;
 
  phone=new BrowserWindow({width:420,height:780,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone-input'}});
@@ -49,10 +52,29 @@ app.whenReady().then(async()=>{try{
  await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,2);const smaller=await fitted();assert(smaller[0]>=phoneSize[0]);
  await wait(async()=>JSON.stringify(await size())===JSON.stringify(smaller),'the page follows another text size');
  await tapUi('document.getElementById("layout").click()');await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,0);
- try{await wait(async()=>JSON.stringify(await size())===JSON.stringify(desktop),'the computer layout on request');}catch(error){throw Error(error.message+': page '+JSON.stringify(await size())+', computer '+JSON.stringify(desktop)+', phone '+JSON.stringify(await look('facetLan.state()'))+', cap '+JSON.stringify(c.runtimes.get(a.id).remoteViewport||null)+', casts '+cast.casts.size+'/'+cast.starting.size);}await picture('picture at the computer size');await sleep(1200);
+ try{await wait(async()=>JSON.stringify(await size())===JSON.stringify(area()),'the computer layout on request');}catch(error){throw Error(error.message+': page '+JSON.stringify(await size())+', computer '+JSON.stringify(area())+' (at the start '+JSON.stringify(desktop)+'), phone '+JSON.stringify(await look('facetLan.state()'))+', cap '+JSON.stringify(c.runtimes.get(a.id).remoteViewport||null)+', casts '+cast.casts.size+'/'+cast.starting.size);}await picture('picture at the computer size');await sleep(1200);const computer=await size();
  assert.equal(await remote('devicePixelRatio'),ratio,'the pixel ratio also stays while the picture is taken at the computer size');
  await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,1.5);await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'back to the standard size');await sleep(300);
- pass(`While the phone watches, the page is laid out for the phone screen (${desktop.join('x')} on the computer -> ${phoneSize.join('x')} for this phone; ${smaller.join('x')} with small text); the pixel ratio (${ratio}) and the screen size it reports do not change`);
+ pass(`While the phone watches, the page is laid out for the phone screen (${computer.join('x')} on the computer -> ${phoneSize.join('x')} for this phone; ${smaller.join('x')} with small text); the pixel ratio (${ratio}) and the screen size it reports do not change`);
+
+ // 画面连着重开两次（这里是连点两下「Aa」），而手机对前一次的应答到得晚：晚到的应答不属于现在的画面，电脑要丢掉它。
+ // 代替手机的窗口压住对第一次画面的应答，等对第二次的应答要发出时先放它出去——最坏的次序：
+ // 没有编号时，电脑把它当成对第二次的应答，真正的应答反而被拒绝，两边一直连不上（约半分钟后才报断开）。
+ await picture('picture at the standard size');
+ await look(`(()=>{const send=WebSocket.prototype.send;let held=null;window.late={};WebSocket.prototype.send=function(text){let m;try{m=JSON.parse(text);}catch{}
+  if(m&&m.type==='signal'&&m.data&&m.data.description&&!window.late.done){const n=m.data.n===undefined?null:m.data.n;
+   if(held===null){held=text;window.late.held=n;window.late.holding=true;return;}
+   window.late.next=n;window.late.done=true;send.call(this,held);}
+  return send.call(this,text);};})()`);
+ await tapUi('document.getElementById("layout").click()');await wait(()=>look('window.late.holding===true'),'the answer to the first picture is held back');
+ await tapUi('document.getElementById("layout").click()');await wait(()=>look('window.late.done===true'),'both answers went out, the late one first');
+ await picture('picture after a late answer to the picture before');
+ const late=await look('window.late'),numbers=await cast.window.webContents.executeJavaScript('[...casts.values()].map(x=>x.n)');
+ assert(Number.isInteger(late.held)&&late.next>late.held,'the two pictures have their own numbers: '+JSON.stringify(late));assert.deepEqual(numbers,[late.next],'the picture in use is the later one');
+ // 标准 → 小字 → 大字（现在）；再点两下经过「电脑排版」回到标准。
+ assert.equal((await look('facetLan.state()')).layout,1);
+ await tapUi('document.getElementById("layout").click()');await tapUi('document.getElementById("layout").click()');assert.equal((await look('facetLan.state()')).layout,1.5);await wait(async()=>JSON.stringify(await size())===JSON.stringify(phoneSize),'back to the standard size again');await picture('picture back at the standard size');await sleep(300);
+ pass(`An answer that arrives late, for a picture that has been replaced (number ${late.held}), is dropped; the picture that replaced it (number ${late.next}) connects`);
 
  // 手指（这里是鼠标）在手机画面上的动作。位置用页面里的坐标给出，换算成手机屏幕上的点。
  const spot=async(x,y)=>{const [w,h]=await size();const p=await look(`facetLan.point(${x/w},${y/h})`);assert(p,'picture is on the phone screen');return {x:Math.round(p.x),y:Math.round(p.y),scale:p.height/h};};
