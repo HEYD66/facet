@@ -190,4 +190,22 @@ class LanCast {
     this.close();
   }
 }
-module.exports = {LanCast, instanceList};
+// Creates the entry and its casting side for this controller and starts the entry when it was left switched on.
+// Returns the function that shuts both down. host is only given by tests, which stay on the loopback address.
+function installLanAccess(controller, dir, {host} = {}) {
+  const {LanAccess, loadSettings} = require('./lan-access.cjs');
+  const file = path.join(dir, 'lan-access.json'), log = (text, level = 'INFO') => { try { controller.workspace.log('application', text, level); } catch {} };
+  let settings;
+  try { settings = loadSettings(file); }
+  catch (error) { log(error.message + '；手机访问保持关闭', 'WARN'); settings = {enabled: false}; }
+  const cast = new LanCast(controller);
+  const access = new LanAccess({file, settings, instances: () => instanceList(controller), cast, log, onViewers: () => controller.emit(), ...(host ? {host} : {})});
+  controller.lanAccess = access;
+  if (access.settings.enabled) access.start().catch(error => log(error.message, 'WARN')).finally(() => { if (controller.lanAccess === access) controller.emit(); });
+  return async () => {
+    if (controller.lanAccess === access) controller.lanAccess = null;
+    try { await access.stop(); } catch {}
+    cast.dispose();
+  };
+}
+module.exports = {LanCast, instanceList, installLanAccess};

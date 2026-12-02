@@ -4,7 +4,7 @@
 const {app,BrowserWindow}=require('electron'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict');
 app.commandLine.appendSwitch('disable-features','CalculateNativeWinOcclusion');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'facet-lan-cast-'));app.setPath('userData',root);
-const {Controller}=require('../src/main/controller.cjs'),{installIPC}=require('../src/main/ipc.cjs'),{LanAccess,loadSettings}=require('../src/main/lan-access.cjs'),{LanCast,instanceList}=require('../src/main/lan-cast.cjs');
+const {Controller}=require('../src/main/controller.cjs'),{installIPC}=require('../src/main/ipc.cjs'),{installLanAccess}=require('../src/main/lan-cast.cjs');
 const results=[],errors=[],sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(fn,label,n=240)=>{let last;for(let i=0;i<n;i++){try{if(last=await fn())return last;}catch{}await sleep(50);}throw Error('Timeout '+label);};
 const pass=name=>{results.push(name);console.log('PASS '+name);};
@@ -15,7 +15,7 @@ setTimeout(()=>{console.error('WATCHDOG');app.exit(2);},150000).unref();
 const page=title=>`<!doctype html><title>${title}</title><style>html,body{margin:0;height:100%;background:#123}canvas{display:block}</style><canvas id=c width=960 height=600></canvas><script>
 let n=0;const g=c.getContext('2d');(function draw(){n++;g.fillStyle='hsl('+(n*3%360)+',70%,45%)';g.fillRect(0,0,960,600);g.fillStyle='#fff';g.font='90px sans-serif';g.fillText(document.title+' '+n,40,330);requestAnimationFrame(draw);})();
 window.audioState='idle';addEventListener('click',()=>{const a=new AudioContext(),o=a.createOscillator(),v=a.createGain();o.frequency.value=440;v.gain.value=0.2;o.connect(v).connect(a.destination);o.start();window.audioState=a.state;});</script>`;
-let win,c,server,phone,access,cast;
+let win,c,server,phone,access,cast,closeLan;
 app.whenReady().then(async()=>{try{
  server=http.createServer((request,response)=>{response.setHeader('Content-Type','text/html; charset=utf-8');response.end(page(request.url==='/next'?'second page':request.url==='/tab'?'another tab':'first page'));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const source='http://127.0.0.1:'+server.address().port;
@@ -26,9 +26,26 @@ app.whenReady().then(async()=>{try{
  await c.start(a.id);const wc=()=>c.runtimes.get(a.id).view.webContents;
  await ui(`localOpen.add(${JSON.stringify(a.id)});route('browser',${JSON.stringify(a.id)})`);await wait(()=>wc().getTitle()==='first page','instance page');
 
- cast=new LanCast(c);const file=path.join(root,'lan-access.json');
- access=new LanAccess({file,settings:loadSettings(file),instances:()=>instanceList(c),cast,host:'127.0.0.1'});c.lanAccess=access;
- assert.equal(access.listening,false);const on=await access.save({enabled:true});assert.equal(on.running,true);const {port,key}=access.settings,entry='http://127.0.0.1:'+port;
+ // 和正式启动用同一个安装入口；测试只监听本机回环地址，免得系统弹出防火墙询问。
+ closeLan=installLanAccess(c,root,{host:'127.0.0.1'});access=c.lanAccess;cast=access.cast;assert.equal(access.listening,false);
+ await ui(`route('settings')`);await wait(()=>ui('!!document.querySelector("#lanAccessEnabled")'),'phone access card in the settings');
+ assert.deepEqual(await ui('[document.querySelector("#lanAccessEnabled").checked,!!document.querySelector(".lan-access-entry"),state.lan.running]'),[false,false,false]);
+ await ui('document.querySelector("#lanAccessEnabled").click()');
+ await wait(()=>ui('state.lan?.running===true&&!!document.querySelector(".lan-access-qr svg")&&document.querySelector("#lanAccessEnabled").checked'),'switched on from the settings');
+ const {port,key}=access.settings,entry='http://127.0.0.1:'+port,address=await ui('document.querySelector("#lanAccessUrl").textContent');
+ assert.match(address,new RegExp('^http://\\d+\\.\\d+\\.\\d+\\.\\d+:'+port+'/\\?k='+key+'$'));assert.equal(access.listening,true);
+ // 二维码要按屏幕上真正画出来的样子检查：截下它所在的那一块，逐个模块（连同四周留白）和这个地址应有的图样对比。
+ await ui('document.querySelector("#lanAccessCard").scrollIntoView({block:"center"})');await sleep(250);
+ const box=await ui('(()=>{const r=document.querySelector(".lan-access-qr svg").getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)}})()');
+ const shot=await win.webContents.capturePage(box),png=shot.toPNG(),pw=png.readUInt32BE(16),ph=png.readUInt32BE(20),pixels=shot.toBitmap();assert.equal(pixels.length,pw*ph*4);
+ const {qrMatrix}=require('../src/renderer/qr.js'),want=qrMatrix(address),cells=want.length+8;let wrong=0,dark=0;
+ for(let r=0;r<cells;r++)for(let col=0;col<cells;col++){const o=(Math.floor((r+.5)*ph/cells)*pw+Math.floor((col+.5)*pw/cells))*4,isDark=pixels[o]+pixels[o+1]+pixels[o+2]<384,should=!!want[r-4]?.[col-4];dark+=isDark;if(isDark!==should)wrong++;}
+ assert.equal(wrong,0,`QR code as drawn differs from the pattern in ${wrong} of ${cells*cells} modules`);assert(dark>200);
+assert.equal(JSON.parse(fs.readFileSync(path.join(root,'lan-access.json'),'utf8')).enabled,true);
+ fs.mkdirSync(path.resolve('release/local-lan/source-output'),{recursive:true});fs.writeFileSync(path.resolve('release/local-lan/source-output/settings-card.png'),(await win.webContents.capturePage()).toPNG());
+ const refused=await ui(`window.facet.request('lan-copy',{text:'http://evil.example/?k=${key}'})`);assert.equal(refused.ok,false);
+ await ui(`route('browser',${JSON.stringify(a.id)})`);await wait(()=>c.runtimes.get(a.id).view.getVisible(),'instance shown again');
+ pass(`Phone access is off until switched on in the settings; the card then shows the address with the key, and the QR code drawn on screen matches that address in all ${cells*cells} modules; only such an address can be copied`);
 
  phone=new BrowserWindow({width:420,height:780,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone'}});
  // 手机浏览器用的是普通的 WebRTC 设置；应用给自己每个页面加的防旁路策略不适用于手机。
@@ -78,12 +95,18 @@ app.whenReady().then(async()=>{try{
  await wait(()=>look('document.querySelectorAll("#instances button").length===0&&!document.getElementById("empty").hidden'),'empty list');assert.equal(cast.casts.size,0);
  pass('Leaving ends the cast; coming back works; stopping the instance on the computer returns the phone to the list with the reason');
 
- await access.save({enabled:false});await wait(()=>look('document.getElementById("status").textContent==="电脑上已关闭手机访问"'),'phone told that access was switched off');
+ await ui(`route('settings')`);await wait(()=>ui('document.querySelector("#lanAccessStatus")?.textContent==="已开启 · 1 部手机在线"'),'the card counts the connected phone');
+ // 设置页开着的时候又来一部手机、再离开：卡片上的数字跟着变，不用重新进这一页。
+ const second=new (require('ws'))(`ws://127.0.0.1:${port}/ws`,{headers:{cookie:require('../src/main/lan-access.cjs').COOKIE+'='+key},origin:entry});second.on('error',()=>{});
+ await wait(()=>ui('document.querySelector("#lanAccessStatus")?.textContent==="已开启 · 2 部手机在线"'),'a second phone is counted while the settings stay open');
+ second.close();await wait(()=>ui('document.querySelector("#lanAccessStatus")?.textContent==="已开启 · 1 部手机在线"'),'and no longer counted after it left');
+ await ui('document.querySelector("#lanAccessEnabled").click()');
+ await wait(()=>ui('state.lan?.running===false&&!document.querySelector(".lan-access-entry")'),'switched off from the settings');await wait(()=>look('document.getElementById("status").textContent==="电脑上已关闭手机访问"'),'phone told that access was switched off');
  assert.equal(access.listening,false);assert.equal(access.uiSnapshot().viewers,0);assert.equal(cast.window,null);
  await phone.loadURL(entry+'/?k='+key).then(()=>assert.fail('the entry must be closed'),()=>{});
- pass('Switching phone access off on the computer tells the phone, closes the entry and the casting page');
+ pass('The card counts connected phones as they come and go; switching phone access off on the computer tells the phone, closes the entry and the casting page');
 }catch(e){errors.push(e.stack);console.error(e);}finally{
- try{await access?.stop();cast?.dispose();await c?.closeAll();}catch(e){errors.push(e.stack);}
+ try{await closeLan?.();await c?.closeAll();}catch(e){errors.push(e.stack);}
  for(const w of [phone,win])try{w?.destroy();}catch{}
  server?.closeAllConnections();server?.close();
  fs.mkdirSync(path.resolve('release/local-lan/source-output'),{recursive:true});fs.writeFileSync(path.resolve('release/local-lan/source-output/result.json'),JSON.stringify({results,errors},null,2));

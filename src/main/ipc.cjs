@@ -79,6 +79,17 @@ function installIPC(window,controller){
       const value=await controller.controlApi.save({enabled:message.enabled,regenerateToken:message.regenerateToken===true});
       controller.workspace.log('application',value.enabled?'已保存本地控制设置；重启应用后启用 API 和 CDP':'已关闭本地控制；重启应用后生效');controller.emit();return {ok:true,value};
     }
+    case 'lan-save':{
+      if(!controller.lanAccess)throw Error('手机访问模块未初始化');
+      // 开不起来时开关会被存回关闭；无论成败都把最新状态发给界面。
+      try{return {ok:true,value:await controller.lanAccess.save({enabled:message.enabled,regenerateKey:message.regenerateKey===true})};}
+      finally{controller.emit();}
+    }
+    case 'lan-copy':{
+      const text=String(message.text||'');
+      if(!/^http:\/\/\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\/\?k=[A-Za-z0-9_-]{20,100}$/.test(text))throw Error('地址无效');
+      clipboard.writeText(text);return {ok:true,value:true};
+    }
     case 'control-copy':{
       const text=String(message.text||'');
       if(!text||text.length>2000)throw Error('连接信息无效');

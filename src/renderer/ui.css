@@ -1068,3 +1068,12 @@ html[data-frame="custom"] .toast{top:80px}
 .node-result.purity-fair,.node-result.saved.purity-fair{color:var(--amber)}
 .node-result.purity-bad,.node-result.saved.purity-bad{color:var(--red)}
 .node-result.saved[class*="purity-"]{opacity:.72}
+
+/* 应用设置 · 手机访问 */
+.lan-access-entry{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;margin:10px 0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.lan-access-qr{flex:none;line-height:0;padding:6px;border-radius:6px;background:#fff}
+/* 全局的 svg 规则给图标加了描边；二维码的模块不能有描边，否则会糊成一片。 */
+.lan-access-qr svg{display:block;width:208px;height:208px;stroke:none}
+.lan-access-text{flex:1;min-width:260px;display:grid;gap:8px;justify-items:start}
+.lan-access-text code{font:12px/1.5 "Cascadia Mono",Consolas,monospace;user-select:all;word-break:break-all}
+.lan-access-text>span{color:var(--muted);font-size:12px}

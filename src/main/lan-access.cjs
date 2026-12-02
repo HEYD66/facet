@@ -123,7 +123,7 @@ const DENIED = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta na
 // instances(): [{id, name, status, title}] for the list shown on the phone.
 // cast: {start(viewer, instanceId), signal(viewerId, data), stop(viewerId)}; viewer = {id, localAddress, remoteAddress, send(data), end(reason)}.
 class LanAccess {
-  constructor({file, settings, instances = () => [], cast = null, host = '0.0.0.0', interfaces = () => os.networkInterfaces(), log = () => {}} = {}) {
+  constructor({file, settings, instances = () => [], cast = null, host = '0.0.0.0', interfaces = () => os.networkInterfaces(), log = () => {}, onViewers = () => {}} = {}) {
     this.file = file;
     this.settings = normalizeSettings(settings);
     this.instances = instances;
@@ -131,6 +131,8 @@ class LanAccess {
     this.host = host;
     this.interfaces = interfaces;
     this.log = log;
+    // Called when a phone connects or leaves, so the settings card can show how many are connected.
+    this.onViewers = onViewers;
     this.server = null;
     this.sockets = null;
     this.viewers = new Map();
@@ -138,10 +140,11 @@ class LanAccess {
     this.error = '';
     this.timer = null;
   }
+  // What the settings card needs. The key is only handed out inside the addresses, and those only exist while the entry is open.
   uiSnapshot() {
     const {enabled, port, key} = this.settings;
     return {
-      enabled, running: this.listening, port, key, error: this.error, viewers: this.viewers.size,
+      enabled, running: this.listening, port, error: this.error, viewers: this.viewers.size,
       addresses: this.listening ? lanAddresses(this.interfaces()).map(row => ({...row, url: `http://${row.address}:${port}/?k=${key}`})) : []
     };
   }
@@ -153,7 +156,16 @@ class LanAccess {
     this.settings = this.file ? saveSettings(this.file, next) : next;
     // A new key ends every session opened with the old one.
     if (rekeyed) this.dropViewers('密钥已更换，请重新扫码');
-    if (next.enabled) await this.start(); else await this.stop();
+    if (!next.enabled) await this.stop();
+    else {
+      // A switch that could not be turned on is saved as off; the reason stays visible in the settings card.
+      try { await this.start(); }
+      catch (error) {
+        const off = {...this.settings, enabled: false};
+        this.settings = this.file ? saveSettings(this.file, off) : normalizeSettings(off);
+        throw error;
+      }
+    }
     return this.uiSnapshot();
   }
   async start() {
@@ -265,8 +277,10 @@ class LanAccess {
       end: reason => { viewer.push({type: 'ended', reason: String(reason || '')}); ws.close(); }
     };
     this.viewers.set(viewer.id, viewer);
+    const count = () => { try { this.onViewers(this.viewers.size); } catch {} };
+    count();
     const leave = () => { if (viewer.watching) { viewer.watching = null; try { this.cast?.stop(viewer.id); } catch {} } };
-    ws.on('close', () => { viewer.closed = true; leave(); this.viewers.delete(viewer.id); });
+    ws.on('close', () => { viewer.closed = true; leave(); this.viewers.delete(viewer.id); count(); });
     ws.on('error', () => {});
     ws.on('message', async raw => {
       let message;

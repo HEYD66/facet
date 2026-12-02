@@ -139,8 +139,17 @@ test('开启后才监听；没有密钥、密钥不对、用域名访问、从�
   await assert.rejects(get(port, '/', cookie), /ECONNREFUSED/);
 });
 
+test('开不起来时开关保存为关闭，原因留给界面显示', async t => {
+  // 203.0.113.1 不是这台电脑的地址，监听一定失败。
+  const {access, file} = setup(t, {host: '203.0.113.1'});
+  await assert.rejects(access.save({enabled: true}), /手机访问启动失败/);
+  assert.deepEqual([access.settings.enabled, access.listening, JSON.parse(fs.readFileSync(file, 'utf8')).enabled], [false, false, false]);
+  assert.match(access.uiSnapshot().error, /手机访问启动失败/);
+  assert.deepEqual(access.uiSnapshot().addresses, []);
+});
+
 test('手机拿到实例名单，点开实例时由转发方接手，双方的信令原样转交并换掉隐藏名', async t => {
-  const {access, rows, calls, cast} = setup(t);
+  const counts = [], {access, rows, calls, cast} = setup(t, {onViewers: n => counts.push(n)});
   await access.save({enabled: true});
   const {port, key} = access.settings;
   await assert.rejects(open(port, key, {cookie: ''}), error => error.status === 403);
@@ -149,6 +158,7 @@ test('手机拿到实例名单，点开实例时由转发方接手，双方的�
   const phone = await open(port, key);
   assert.deepEqual((await phone.next('hello')).instances, [{id: 'a', name: '实例 1', status: 'running', title: 'YouTube'}, {id: 'b', name: '实例 2', status: 'stopped', title: ''}]);
   assert.equal(access.uiSnapshot().viewers, 1);
+  assert.deepEqual(counts, [1]);
   rows[1].status = 'running';
   access.changed();
   access.changed();
@@ -184,6 +194,7 @@ test('手机拿到实例名单，点开实例时由转发方接手，双方的�
   await sleep(80);
   assert.deepEqual(calls.slice(before), [['stop']], 'closing the page ends the cast');
   assert.equal(access.uiSnapshot().viewers, 0);
+  assert.deepEqual(counts, [1, 0], 'the application is told when a phone connects and when it leaves');
 });
 
 test('同时连接的手机有上限；更换密钥后旧连接断开、旧密钥失效', async t => {
@@ -194,12 +205,15 @@ test('同时连接的手机有上限；更换密钥后旧连接断开、旧密�
   for (let i = 0; i < MAX_VIEWERS; i++) phones.push(await open(port, key));
   await assert.rejects(open(port, key), error => error.status === 503);
   const closed = new Promise(resolve => phones[0].socket.once('close', resolve));
-  const next = await access.save({regenerateKey: true});
-  assert.notEqual(next.key, key);
+  const next = await access.save({regenerateKey: true}), fresh = access.settings.key;
+  assert.notEqual(fresh, key);
   assert.equal(next.running, true);
+  // 界面拿到的状态里没有单独的密钥，密钥只在地址里。
+  assert.equal('key' in next, false);
+  assert.deepEqual(next.addresses.map(row => row.url), [`http://192.168.1.20:${port}/?k=${fresh}`]);
   assert.equal((await phones[0].next('ended')).reason, '密钥已更换，请重新扫码');
   await closed;
   assert.equal((await get(port, '/', {cookie: `${COOKIE}=${key}`})).status, 403);
-  assert.equal((await get(port, '/', {cookie: `${COOKIE}=${next.key}`})).status, 200);
+  assert.equal((await get(port, '/', {cookie: `${COOKIE}=${fresh}`})).status, 200);
   await assert.rejects(open(port, key), error => error.status === 403);
 });
