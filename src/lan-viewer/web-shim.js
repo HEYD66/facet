@@ -140,6 +140,40 @@
     return postMessage.apply(this, args);
   };
 
+  // WebRTC：网页让手机直接问 STUN 服务器、和别处建立 UDP 连接时，这些不经过电脑，会暴露手机自己的公网 IP 和网络
+  // （实例的网页在电脑上有 disable_non_proxied_udp 挡着，手机上没有）。这里只允许经中继（relay）连接，又不给任何中继
+  // 服务器：网页照样能创建连接对象，但收集不到任何候选地址，也不发出任何网络请求。视频通话这类功能因此用不了。
+  // 网页从同来源的空白 iframe 里拿一个没改过的 RTCPeerConnection 也是常见做法，iframe 的 contentWindow 一并处理。
+  const lockRTC = w => {
+    try {
+      if (!w || w.__facetRTC) return;
+      w.__facetRTC = true;
+      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+        const Real = w[name];
+        if (typeof Real !== 'function') continue;
+        const lock = config => Object.assign({}, config || {}, {iceServers: [], iceTransportPolicy: 'relay'});
+        const Locked = function RTCPeerConnection(config, ...rest) {
+          if (!new.target) throw new TypeError("Failed to construct 'RTCPeerConnection': Please use the 'new' operator");
+          return new Real(lock(config), ...rest);
+        };
+        Locked.prototype = Real.prototype;
+        Object.setPrototypeOf(Locked, Real);
+        const setConfiguration = Real.prototype.setConfiguration;
+        if (typeof setConfiguration === 'function') Real.prototype.setConfiguration = function (config) { return setConfiguration.call(this, lock(config)); };
+        Object.defineProperty(w, name, {value: Locked, writable: true, configurable: true, enumerable: false});
+      }
+    } catch {}
+  };
+  lockRTC(window);
+  for (const [proto, prop] of [[window.HTMLIFrameElement && HTMLIFrameElement.prototype, 'contentWindow'], [window.HTMLFrameElement && HTMLFrameElement.prototype, 'contentWindow'], [window.HTMLObjectElement && HTMLObjectElement.prototype, 'contentWindow']]) {
+    const d = proto && Object.getOwnPropertyDescriptor(proto, prop);
+    if (d && d.get) Object.defineProperty(proto, prop, {...d, get() { const w = d.get.call(this); lockRTC(w); return w; }});
+  }
+  for (const proto of [window.HTMLIFrameElement && HTMLIFrameElement.prototype, window.HTMLFrameElement && HTMLFrameElement.prototype]) {
+    const d = proto && Object.getOwnPropertyDescriptor(proto, 'contentDocument');
+    if (d && d.get) Object.defineProperty(proto, 'contentDocument', {...d, get() { const doc = d.get.call(this); if (doc) lockRTC(doc.defaultView); return doc; }});
+  }
+
   // 手机上的地址是 http，浏览器只在 https 下提供 crypto.randomUUID；用 getRandomValues 补一个（UUID v4）。
   if (window.crypto && typeof crypto.getRandomValues === 'function' && typeof crypto.randomUUID !== 'function') {
     crypto.randomUUID = function randomUUID() {

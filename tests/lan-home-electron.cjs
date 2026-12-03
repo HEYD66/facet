@@ -154,6 +154,15 @@ app.whenReady().then(async()=>{try{
  assert.equal(echoed,'hello 你好','the body of a POST made with a Request object reaches the site');
  assert.equal(await look(`fetch(${JSON.stringify(other+'/echo')},{method:'POST',body:'plain'}).then(r=>r.text())`),'plain','and with an address and options');
  assert.equal(await look(`fetch(new Request('/echo',{method:'POST',body:'same origin'})).then(r=>r.text())`),'same origin','and to the page’s own origin');
+ // WebRTC 锁住：手机直接问 STUN、直接连 UDP 不经过电脑，会暴露手机的公网 IP。网页拿到的连接对象只允许中继、没有中继服务器，
+ // 收集不到任何候选地址；从同来源的空白 iframe 里拿的也一样。
+ const rtc=JSON.parse(await look(`(async()=>{const probe=async C=>{const pc=new C({iceServers:[{urls:'stun:127.0.0.1:3478'}]});const cfg=pc.getConfiguration();pc.createDataChannel('x');const found=[];pc.onicecandidate=e=>{if(e.candidate&&e.candidate.candidate)found.push(e.candidate.candidate);};await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>setTimeout(r,1500));pc.close();return {policy:cfg.iceTransportPolicy,servers:cfg.iceServers.length,candidates:found.length,instance:pc instanceof C};};
+  const frame=document.createElement('iframe');document.body.appendChild(frame);const inner=await probe(frame.contentWindow.RTCPeerConnection);frame.remove();
+  let plain='';try{RTCPeerConnection();}catch(e){plain=e.constructor.name;}
+  return JSON.stringify({top:await probe(RTCPeerConnection),inner,plain});})()`));
+ assert.deepEqual(rtc.top,{policy:'relay',servers:0,candidates:0,instance:true},'WebRTC on a native page gathers nothing');
+ assert.deepEqual(rtc.inner,{policy:'relay',servers:0,candidates:0,instance:true},'also from a blank iframe');
+ assert.equal(rtc.plain,'TypeError','calling it without new still throws, as the real one does');
  // 实例搜索栏：网页顶部一条，写着实例名和网页的真实地址；网站自己固定在顶部的标题栏往下挪一条栏的高度，收起后复原。
  await wait(async()=>(await look('window.__facetBar.info().shown')),'the instance search bar is on the page');
  const barInfo=await look('JSON.stringify(window.__facetBar.info())');assert.equal(JSON.parse(barInfo).instance,a.name);assert.equal(JSON.parse(barInfo).value,'127.0.0.1:'+port0+'/two');
@@ -173,6 +182,23 @@ app.whenReady().then(async()=>{try{
  await wait(()=>{const u=phoneAt();return u&&Number(u.port)===webPort&&u.pathname==='/';},'the same site keeps its port');await wait(()=>phone.webContents.getTitle()==='page one','page one in the phone browser');
  await phone.loadURL(entry+'/');await wait(async()=>(await state()).connected,'back on the home page');
  pass('手机原生: choosing an instance only selects it; an address opens in the phone browser on the port of this instance and site, with the injected script, and the instance on the computer does not move');
+
+ // 没有 WebRTC 的手机浏览器（小米浏览器就是这样）：画面永远接不通，所以「电脑画面」不能选并写明原因，点实例也不会去要画面。
+ const bare=new BrowserWindow({width:420,height:860,show:true,title:'phone without WebRTC',webPreferences:{sandbox:false,contextIsolation:false,preload:path.join(__dirname,'lan-no-webrtc-preload.cjs'),partition:'lan-test-phone-bare'}});
+ try{
+  const lookBare=code=>bare.webContents.executeJavaScript(code,true);
+  await bare.loadURL(entry+'/?k='+key);
+  await wait(async()=>{const s=await lookBare('typeof facetLan==="object"&&facetLan.state()');return s&&s.connected&&s.current===a.id;},'home page in a browser without WebRTC');
+  const s=await lookBare('facetLan.state()');assert.equal(s.rtc,false);assert.equal(s.opening,'web');
+  assert.equal(await lookBare('document.querySelector(\'#opens button[data-open="cast"]\').disabled'),true,'电脑画面 cannot be chosen');
+  assert.equal(await lookBare('document.getElementById("nortc").hidden'),false,'the reason is shown');
+  await lookBare('localStorage.setItem("facet-open","cast");document.querySelector(\'#opens button[data-open="cast"]\').click()');assert.equal((await lookBare('facetLan.state()')).opening,'web');
+  // 「继续」在这里是在手机自己的浏览器里打开那个网页，不去要画面。
+  const casts=cast.casts.size;await lookBare('document.getElementById("resume").click()');
+  await wait(()=>{try{const u=new URL(bare.webContents.getURL());return u.port&&![port,port0].includes(Number(u.port));}catch{return false;}},'继续 opens the page in this browser');
+  assert.equal(cast.casts.size,casts,'the computer is not asked for a picture');
+ }finally{bare.destroy();}
+ pass('A phone browser without WebRTC is told the live picture cannot work there; only 手机原生 is offered and no picture is asked for');
 
  // 实例停了：首页说明没有正在运行的实例，点站点不会做什么。
  await c.stop(a.id);await wait(async()=>(await state()).current==='','no instance in use');

@@ -26,8 +26,12 @@
   // requests carried by the chosen instance (its login and its node); the computer answers with the address to go to.
   // 'cast': in the instance on the computer, and this phone watches its picture.
   const OPENS = [['web', '手机原生'], ['cast', '电脑画面']];
+  // The picture comes over WebRTC. Some phone browsers have none (the MIUI browser, for one): there the picture can
+  // never connect, so only the phone's own browser is offered and the computer is never asked for a picture.
+  const RTC = typeof RTCPeerConnection === 'function';
+  const NO_PICTURE = '这个浏览器不支持实时画面（没有 WebRTC），请用「手机原生」，或换用 Chrome、Edge、Safari';
   let opening = 'web', going = '';
-  try { if (localStorage.getItem('facet-open') === 'cast') opening = 'cast'; } catch {}
+  try { if (RTC && localStorage.getItem('facet-open') === 'cast') opening = 'cast'; } catch {}
 
   // The key this page was opened with, if it is still in the address. It is also sent when the channel to the
   // computer is opened, so the page works in a browser that keeps no cookies. When the browser did keep the cookie,
@@ -169,8 +173,10 @@
       button.type = 'button';
       button.dataset.open = value;
       button.setAttribute('aria-pressed', String(value === opening));
+      if (value === 'cast' && !RTC) { button.disabled = true; button.title = NO_PICTURE; }
       return button;
     }));
+    $('nortc').hidden = RTC;
   }
   // What was typed into a search-or-address box: an address is opened as it is, anything else is searched for
   // (with Bing, the page the application itself opens in a new tab).
@@ -224,6 +230,7 @@
     video.srcObject = null;
   }
   function watch(id) {
+    if (!RTC) { toast(NO_PICTURE); return; }
     watching = id;
     pick(id);
     shell.hidden = true;
@@ -547,8 +554,8 @@
   });
   $('opens').addEventListener('click', event => {
     const button = event.target.closest('button[data-open]');
-    if (!button) return;
-    opening = button.dataset.open === 'cast' ? 'cast' : 'web';
+    if (!button || button.disabled) return;
+    opening = button.dataset.open === 'cast' && RTC ? 'cast' : 'web';
     try { localStorage.setItem('facet-open', opening); } catch {}
     renderLayouts();
   });
@@ -599,7 +606,7 @@
   $('sound').addEventListener('click', () => play());
   // For checks from the computer side: what the page currently has.
   window.facetLan = {
-    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], opening, going, current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
+    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], opening, going, rtc: RTC, current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
     target,
     // Where a point of the picture (fractions of its width and height) is on this screen.
     point: (x, y) => { const at = locate(innerWidth / 2, video.getBoundingClientRect().top + video.getBoundingClientRect().height / 2); return at ? {x: at.left + x * at.width, y: at.top + y * at.height, width: at.width, height: at.height} : null; },
