@@ -28,7 +28,7 @@ app.whenReady().then(async()=>{try{
   proxy.on('connect',(_req,socket,head)=>{const remote=net.connect(backend.address().port,'127.0.0.1',()=>{socket.write('HTTP/1.1 200 Connection established\r\n\r\n');if(head.length)remote.write(head);socket.pipe(remote);remote.pipe(socket);});sockets.add(socket);socket.on('error',()=>remote.destroy());remote.on('error',()=>socket.destroy());socket.on('close',()=>{sockets.delete(socket);remote.destroy();});});
   await new Promise(r=>proxy.listen(0,'127.0.0.1',r));proxies.push(proxy);
  }
- TARGETS.purity='http://127.0.0.1:'+backends[0].address().port+'/purity';
+ TARGETS.purity='http://127.0.0.1:'+backends[0].address().port+'/purity';TARGETS.purityFallback=null;// 这里只验 IPPure 这条链路，不让备用服务去联网。
  win=new BrowserWindow({width:1500,height:900,show:true,autoHideMenuBar:true,titleBarStyle:'hidden',titleBarOverlay:{color:'#e9eaee',symbolColor:'#171a21',height:32},webPreferences:{preload:path.resolve(__dirname,'../src/main/preload.cjs'),sandbox:true,contextIsolation:true}});
  c=new Controller(win,root,path.resolve(__dirname,'../resources/mihomo/mihomo.exe'));const dispose=installIPC(win,c);win.once('closed',dispose);
  const sid=await c.library.save({name:'纯净度验证',text:JSON.stringify({proxies:order.map(i=>({name:names[i],type:'http',server:'127.0.0.1',port:proxies[i].address().port}))})});

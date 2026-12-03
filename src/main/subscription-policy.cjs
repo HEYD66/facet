@@ -68,6 +68,9 @@ function isFakeIPAddress(address) {
   if (family === 4) value = ipv4Number(address);
   else if (family === 6) {
     const ipv6 = ipv6Number(address);
+    // 2001:2::/48 is the IPv6 benchmarking block (RFC 5180), the counterpart of 198.18.0.0/15.
+    // Clash / Mihomo TUN setups answer AAAA queries from it next to their 198.18.x.x answers.
+    if ((ipv6 >> 80n) === 0x200100020000n) return true;
     if ((ipv6 >> 32n) !== 0xffffn) return false;
     value = Number(ipv6 & 0xffffffffn);
   } else return false;

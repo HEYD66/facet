@@ -50,7 +50,8 @@ app.whenReady().then(async () => {
     win = new BrowserWindow({width: 1400, height: 960, show: true, autoHideMenuBar: true, titleBarStyle: 'hidden', titleBarOverlay: {color: '#e9eaee', symbolColor: '#171a21', height: 32}, webPreferences: {preload: path.resolve(__dirname, '../src/main/preload.cjs'), sandbox: true, contextIsolation: true}});
     controller = new Controller(win, root, path.resolve(__dirname, '../resources/mihomo/mihomo.exe'));
     installIPC(win, controller);
-    if (!real) { controller.freeNodes.fetchText = fetchText; controller.freeNodes.verify = verify; controller.freeNodes.batchSize = 6; }
+    // One stub batch at a time keeps the stub run longer than the screenshot taken while it runs; batches side by side are covered by the unit tests.
+    if (!real) { controller.freeNodes.fetchText = fetchText; controller.freeNodes.verify = verify; controller.freeNodes.batchSize = 6; controller.freeNodes.parallel = 1; }
     // An older source, so the free source's place in the lists can be checked.
     const older = await controller.library.save({name: '已有本地源', text: JSON.stringify({proxies: [{name: '本地节点', type: 'http', server: '1.1.1.1', port: 8080}]})});
     await win.loadFile(path.resolve(__dirname, '../src/renderer/index.html'), {query: {frame: 'custom'}});
@@ -71,6 +72,34 @@ app.whenReady().then(async () => {
     assert.match(await text('#freeNodesError'), /1–500/);
     assert.equal(controller.freeNodes.snapshot(), null);
     pass('Invalid input is refused before anything starts');
+
+    // Exit regions: common chips toggle, the add box takes names and codes, unknown words stay and are reported, chips come off again.
+    const picked = () => ui(`[...document.querySelectorAll('#freeNodesRegionPicked [data-code]')].map(e => e.dataset.code)`);
+    assert.deepEqual(await picked(), []);
+    assert.match(await text('#freeNodesRegionPicked'), /不限/);
+    await click('[data-free-region="toggle"][data-code="JP"]');
+    await setValue('#freeNodesCountries', '美国, hk');
+    await ui(`document.querySelector('#freeNodesCountries').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}))`);
+    assert.deepEqual(await picked(), ['JP', 'US', 'HK']);
+    assert.equal(await ui(`document.querySelector('#freeNodesCountries').value`), '');
+    assert.equal(controller.freeNodes.snapshot(), null, 'Enter in the add box adds a region and does not start');
+    assert.equal(await ui(`document.querySelector('[data-free-region="toggle"][data-code="US"]').getAttribute('aria-pressed')`), 'true');
+    await setValue('#freeNodesCountries', '德国 DE');
+    await ui(`document.querySelector('#freeNodesCountries').dispatchEvent(new Event('input', {bubbles: true}))`);
+    assert.deepEqual(await picked(), ['JP', 'US', 'HK', 'DE'], 'picking a suggestion adds it at once');
+    await setValue('#freeNodesCountries', '火星');
+    await click('[data-free-region="add"]');
+    assert.match(await text('#freeNodesError'), /火星/);
+    assert.equal(await ui(`document.querySelector('#freeNodesCountries').value`), '火星');
+    assert.deepEqual(await picked(), ['JP', 'US', 'HK', 'DE']);
+    await shot('dialog-regions.png');
+    await setValue('#freeNodesCountries', '');
+    await click('#freeNodesRegionPicked [data-code="HK"]');
+    await click('[data-free-region="toggle"][data-code="JP"]');
+    assert.deepEqual(await picked(), ['US', 'DE']);
+    await click('[data-free-region="clear"]');
+    assert.deepEqual(await picked(), []);
+    pass('Exit regions are picked from common chips or added by name or code, and removed again');
 
     await setValue('#freeNodesTarget', real ? '8' : '9');
     await setValue('#freeNodesLimit', real ? '240' : '60');

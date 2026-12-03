@@ -29,8 +29,8 @@ function subscriptionHttp(t, transport=https) {
 }
 
 test('Fake-IP recognition never changes whether those addresses are public',()=>{
-  for(const value of ['198.18.0.0','198.19.255.255','::ffff:198.18.0.1','::ffff:c613:ffff']){assert.equal(isFakeIPAddress(value),true,value);assert.equal(isPublicAddress(value),false,value);}
-  for(const value of ['198.17.255.255','198.20.0.0','127.0.0.1','10.0.0.1','fc00::1','::1','example.com'])assert.equal(isFakeIPAddress(value),false,value);
+  for(const value of ['198.18.0.0','198.19.255.255','::ffff:198.18.0.1','::ffff:c613:ffff','2001:2::','2001:2::21d','2001:2:0:ffff:ffff:ffff:ffff:ffff']){assert.equal(isFakeIPAddress(value),true,value);assert.equal(isPublicAddress(value),false,value);}
+  for(const value of ['198.17.255.255','198.20.0.0','127.0.0.1','10.0.0.1','fc00::1','::1','example.com','2001:1::1','2001:2:1::1','2001:3::1','2001:db8::1','2606:4700::1'])assert.equal(isFakeIPAddress(value),false,value);
 });
 test('Fake-IP compatibility works across different public domains, paths and tokens',async t=>{
   systemDns(t);const names=publicDns(t);
@@ -43,6 +43,15 @@ test('Fake-IP compatibility works across different public domains, paths and tok
 test('mapped Fake-IP answers and mixed public/Fake-IP answers are re-resolved',async t=>{
   systemDns(t,[{address:'::ffff:c612:1',family:6},...PUBLIC]);const names=publicDns(t);
   assert.equal(await resolvePublicHost(new URL('https://mapped.example.com/sub')),'93.184.216.34');assert.equal(names.length,1);
+});
+test('dual-stack Fake-IP answers (198.18.x.x with 2001:2::) are re-resolved',async t=>{
+  // What Clash Verge in TUN mode returns for a public host such as gcore.jsdelivr.net.
+  systemDns(t,[{address:'198.18.198.91',family:4},{address:'2001:2::21d',family:6}]);const names=publicDns(t);
+  assert.equal(await resolvePublicHost(new URL('https://cdn.example.com/gh/owner/repo@main/list.yaml')),'93.184.216.34');assert.deepEqual(names,['cdn.example.com']);
+});
+test('an IPv6 benchmarking answer mixed with a private address is still refused',async t=>{
+  systemDns(t,[{address:'2001:2::21d',family:6},{address:'10.0.0.1',family:4}]);const names=publicDns(t);
+  await assert.rejects(resolvePublicHost(new URL('https://mixed6.example.com/sub')),/本机或内网/);assert.deepEqual(names,[]);
 });
 test('ordinary public DNS never contacts the external resolver',async t=>{
   systemDns(t,PUBLIC);const names=publicDns(t);
@@ -58,7 +67,7 @@ test('ordinary private addresses still fail without a public DNS fallback',async
 });
 test('literal Fake-IP URLs remain blocked because no origin hostname can be verified',async t=>{
   const names=publicDns(t);
-  for(const host of ['198.18.0.42','[::ffff:198.18.0.42]'])await assert.rejects(resolvePublicHost(new URL(`https://${host}/sub`)),/本机或内网/);
+  for(const host of ['198.18.0.42','[::ffff:198.18.0.42]','[2001:2::42]'])await assert.rejects(resolvePublicHost(new URL(`https://${host}/sub`)),/本机或内网/);
   assert.deepEqual(names,[]);
 });
 test('local and reserved names are never disclosed to public DoH providers',async t=>{

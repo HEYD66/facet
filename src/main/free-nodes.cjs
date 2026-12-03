@@ -7,10 +7,11 @@ const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {chooseSources, candidatesFrom, pickCandidates, kindOf, signature, KINDS} = require('./free-node-catalog.cjs');
-const {verifyBatch, BATCH_SIZE, PROBE_PROVIDER} = require('./free-node-scan.cjs');
+const {verifyBatch, BATCH_SIZE, PARALLEL_BATCHES, PROBE_PROVIDER} = require('./free-node-scan.cjs');
 const {hintNode} = require('./library.cjs');
 
 const DEFAULT_TARGET = 30, MAX_TARGET = 500, DEFAULT_LIMIT = 400, MAX_LIMIT = 2000;
+const MAX_LATENCY_MS = 8000;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function options(value = {}) {
@@ -24,7 +25,53 @@ function options(value = {}) {
   const target = number(value.target, DEFAULT_TARGET, MAX_TARGET, '目标数量');
   const limit = number(value.limit, Math.max(DEFAULT_LIMIT, target), MAX_LIMIT, '最多验证数量');
   if (limit < target) throw Error('最多验证数量不能小于目标数量');
-  return {kinds: KINDS.filter(kind => kinds.includes(kind)), target, limit, replace: value.replace === true};
+  return {kinds: KINDS.filter(kind => kinds.includes(kind)), target, limit, replace: value.replace === true, filter: filterOptions(value.filter)};
+}
+// Conditions a verified node must also meet before it counts toward the target and is imported.
+// Empty means no condition: countries [] accepts every exit, null bounds accept every value.
+function filterOptions(value) {
+  if (value === undefined || value === null) value = {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw Error('筛选条件格式不正确');
+  const raw = value.countries === undefined || value.countries === null ? [] : Array.isArray(value.countries) ? value.countries : String(value.countries).split(/[\s,，、;；]+/);
+  const countries = [...new Set(raw.map(code => String(code).trim().toUpperCase()).filter(Boolean))];
+  if (countries.length > 60 || countries.some(code => !/^[A-Z]{2}$/.test(code))) throw Error('地区须为两位国家或地区代码（如 US、JP、HK），用逗号分隔');
+  const bound = (input, min, max, label) => {
+    if (input === undefined || input === null || input === '') return null;
+    const result = Number(input);
+    if (!Number.isInteger(result) || result < min || result > max) throw Error(`${label}须为 ${min}–${max} 的整数`);
+    return result;
+  };
+  return {
+    countries,
+    maxLatencyMs: bound(value.maxLatencyMs, 1, MAX_LATENCY_MS, '最大延迟'),
+    maxScore: bound(value.maxScore, 0, 100, '纯净度分数上限'),
+    residential: value.residential === true,
+    native: value.native === true
+  };
+}
+const filtering = filter => !!filter && (filter.countries.length > 0 || filter.maxLatencyMs !== null || filter.maxScore !== null || filter.residential || filter.native);
+// Which condition a verified node misses ('region' | 'latency' | 'purity'), or '' when it meets them all.
+// Purity conditions need IPPure's answer; a node without one cannot show it meets them, so it is skipped.
+function rejection(outcome, filter) {
+  if (!filtering(filter)) return '';
+  const code = outcome.geo?.countryCode || outcome.countryCode || '';
+  if (filter.countries.length && !filter.countries.includes(code)) return 'region';
+  if (filter.maxLatencyMs !== null && !(outcome.latencyMs <= filter.maxLatencyMs)) return 'latency';
+  const purity = outcome.purity;
+  if (filter.maxScore !== null && !(purity && Number.isFinite(purity.score) && purity.score <= filter.maxScore)) return 'purity';
+  if (filter.residential && purity?.residential !== true) return 'purity';
+  if (filter.native && purity?.broadcast !== false) return 'purity';
+  return '';
+}
+function describeFilter(filter) {
+  if (!filtering(filter)) return '';
+  return [
+    filter.countries.length ? '地区 ' + filter.countries.join('/') : '',
+    filter.maxLatencyMs !== null ? `延迟 ≤ ${filter.maxLatencyMs} ms` : '',
+    filter.maxScore !== null ? `纯净度分数 ≤ ${filter.maxScore}` : '',
+    filter.residential ? '仅住宅 IP' : '',
+    filter.native ? '仅原生 IP' : ''
+  ].filter(Boolean).join('，');
 }
 // Uses the system network like a subscription download: public addresses only, 2 MB cap, no redirects to private hosts.
 async function downloadList(url, signal) {
@@ -50,11 +97,12 @@ function nodeName(found) {
 }
 
 class FreeNodes {
-  constructor(controller, {fetchText = downloadList, verify = verifyBatch, batchSize = BATCH_SIZE} = {}) {
+  constructor(controller, {fetchText = downloadList, verify = verifyBatch, batchSize = BATCH_SIZE, parallel = PARALLEL_BATCHES} = {}) {
     this.controller = controller;
     this.fetchText = fetchText;
     this.verify = verify;
     this.batchSize = batchSize;
+    this.parallel = parallel;
     this.state = null;
     this.work = null;
     this.abort = null;
@@ -81,8 +129,9 @@ class FreeNodes {
     if (free && !settings.replace && free.nodes.length - (free.excluded || []).length >= 3000) throw Error('免费节点源已满（3000 个），请先删除不用的节点');
     const id = crypto.randomUUID();
     this.abort = new AbortController();
-    this.state = {id, running: true, cancelling: false, stage: 'fetch', ...settings, startedAt: new Date().toISOString(), endedAt: null, sources: [], total: 0, checked: 0, usable: 0, plain: 0, encrypted: 0, result: null};
-    controller.workspace.log('subscription', `开始获取免费节点：目标 ${settings.target} 个，最多验证 ${settings.limit} 个`, 'INFO', null, {taskId: id});
+    this.state = {id, running: true, cancelling: false, stage: 'fetch', ...settings, startedAt: new Date().toISOString(), endedAt: null, sources: [], total: 0, checked: 0, usable: 0, plain: 0, encrypted: 0, filtered: 0, filteredBy: {region: 0, latency: 0, purity: 0}, result: null};
+    const conditions = describeFilter(settings.filter);
+    controller.workspace.log('subscription', `开始获取免费节点：目标 ${settings.target} 个，最多验证 ${settings.limit} 个${conditions ? '；筛选：' + conditions : ''}`, 'INFO', null, {taskId: id});
     controller.emit();
     this.work = this.run(settings).catch(() => {
       this.state.result ||= {imported: 0, sourceId: null, cancelled: false, error: '获取免费节点失败'};
@@ -144,23 +193,46 @@ class FreeNodes {
       state.stage = 'verify';
       this.changed();
       if (!picks.length) throw Error(state.sources.some(source => source.state === 'ok') ? '这批公开列表里没有新的候选节点，请稍后再试' : '公开节点列表全部下载失败，请检查网络后重试');
-      for (let offset = 0; offset < picks.length && found.length < settings.target; offset += this.batchSize) {
-        signal.throwIfAborted();
-        await this.verify(picks.slice(offset, offset + this.batchSize).map(node => ({node})), {
-          binary: controller.binary, root: path.join(controller.dir, 'diagnostic-runtime'), signal,
-          prepare: (node, cancel) => controller.nodeNetwork.prepare(node, cancel),
-          done: () => found.length >= settings.target,
-          onResult: (candidate, outcome) => {
-            state.checked++;
-            if (outcome.ok && found.length < settings.target) {
-              found.push({candidate, ...outcome});
-              state.usable = found.length;
-              state[kindOf(outcome.node)]++;
-            }
-            this.changed();
+      const onResult = (candidate, outcome) => {
+        state.checked++;
+        if (outcome.ok && found.length < settings.target) {
+          // A working node that misses the filter is counted, not imported.
+          const reason = rejection(outcome, settings.filter);
+          if (reason) {
+            state.filtered++;
+            state.filteredBy[reason]++;
+          } else {
+            found.push({candidate, ...outcome});
+            state.usable = found.length;
+            state[kindOf(outcome.node)]++;
           }
-        });
-      }
+        }
+        this.changed();
+      };
+      // Up to this.parallel batches run at once, each through its own core; when one ends the next one starts.
+      // A batch that fails stops the others, and the run reports that failure.
+      const batches = [];
+      for (let offset = 0; offset < picks.length; offset += this.batchSize) batches.push(picks.slice(offset, offset + this.batchSize));
+      const halt = new AbortController(), running = AbortSignal.any([signal, halt.signal]);
+      let next = 0, broken = null;
+      await Promise.all(Array.from({length: Math.max(1, Math.min(this.parallel, batches.length))}, async () => {
+        while (!running.aborted && next < batches.length && found.length < settings.target) {
+          const batch = batches[next++];
+          try {
+            await this.verify(batch.map(node => ({node})), {
+              binary: controller.binary, root: path.join(controller.dir, 'diagnostic-runtime'), signal: running,
+              prepare: (node, cancel) => controller.nodeNetwork.prepare(node, cancel),
+              done: () => found.length >= settings.target,
+              onResult
+            });
+          } catch (failure) {
+            if (!broken && !signal.aborted) broken = failure;
+            halt.abort();
+          }
+        }
+      }));
+      signal.throwIfAborted();
+      if (broken) throw broken;
     } catch (failure) {
       if (!signal.aborted) error = require('./workspace.cjs').redact(failure?.safeDiagnostic || failure?.message || '获取免费节点失败').slice(0, 200);
     }
@@ -174,7 +246,7 @@ class FreeNodes {
       catch (failure) { error = require('./workspace.cjs').redact(failure?.message || '保存免费节点失败').slice(0, 200); }
     }
     state.result = {imported: saved?.names.length || 0, sourceId: saved?.id || null, cancelled, error};
-    const summary = `验证 ${state.checked} / ${state.total} 个候选，导入 ${state.result.imported} 个`;
+    const summary = `验证 ${state.checked} / ${state.total} 个候选，导入 ${state.result.imported} 个${state.filtered ? `，${state.filtered} 个可用但不符合筛选` : ''}`;
     controller.workspace.log('subscription', error ? `获取免费节点未完成：${error}（${summary}）` : `${cancelled ? '获取免费节点已停止' : '获取免费节点完成'}：${summary}`, error ? 'WARN' : 'INFO', null, {taskId: state.id, sourceId: saved?.id});
   }
   async save(found, settings) {
@@ -215,4 +287,4 @@ class FreeNodes {
     });
   }
 }
-module.exports = {FreeNodes, options, nodeName, DEFAULT_TARGET, MAX_TARGET, DEFAULT_LIMIT, MAX_LIMIT};
+module.exports = {FreeNodes, options, filterOptions, rejection, describeFilter, nodeName, DEFAULT_TARGET, MAX_TARGET, DEFAULT_LIMIT, MAX_LIMIT, MAX_LATENCY_MS};

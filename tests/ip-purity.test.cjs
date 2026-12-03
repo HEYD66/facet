@@ -73,3 +73,46 @@ test('界面：系数分三档上色，文字写系数、住宅或机房、原�
   assert.equal(context.purityText({score: 40, residential: null, broadcast: null}), '40%');
   assert.equal(context.purityDetail({score: 11, residential: true, broadcast: false, ip: '203.0.113.7'}), 'IPPure 系数 11%（越低越纯净） / 住宅 IP / 原生 IP / 203.0.113.7');
 });
+
+test('IPPure 没回答时改问 ip-api.com：只认机房和代理，没有系数，也不判断原生', async () => {
+  const {FALLBACK, normalizeFallback} = require('../src/main/ip-purity.cjs');
+  assert.equal(FALLBACK.url, 'http://ip-api.com/json/?fields=status,message,query,proxy,hosting,mobile');
+  assert.deepEqual(normalizeFallback({status: 'success', query: '203.0.113.8', proxy: false, hosting: false, mobile: true}, now), {ip: '203.0.113.8', score: null, residential: true, broadcast: null, hosting: false, proxy: false, mobile: true, provider: 'ip-api.com', queriedAt: '2026-12-02T09:00:00.000Z'});
+  assert.equal(normalizeFallback({status: 'success', query: '203.0.113.8', proxy: false, hosting: true, mobile: false}, now).residential, false);
+  assert.equal(normalizeFallback({status: 'success', query: '203.0.113.8', proxy: true, hosting: false}, now).residential, false);
+  for (const bad of [null, [], {status: 'fail', message: 'private range'}, {status: 'success', query: 'x', proxy: false, hosting: false}, {status: 'success', query: '203.0.113.8', hosting: false}])
+    assert.throws(() => normalizeFallback(bad));
+  const asked = [];
+  const found = await purityOf(async url => { asked.push(url); return url === PROVIDER.url ? {status: 429, text: ''} : {status: 200, text: JSON.stringify({status: 'success', query: '203.0.113.8', proxy: false, hosting: true, mobile: false})}; }, {now});
+  assert.deepEqual(asked, [PROVIDER.url, FALLBACK.url]);
+  assert.deepEqual([found.provider, found.score, found.residential, found.broadcast], ['ip-api.com', null, false, null]);
+  const first = [];
+  await purityOf(async url => { first.push(url); return {status: 200, text: JSON.stringify(answer)}; });
+  assert.deepEqual(first, [PROVIDER.url], 'IPPure 回答了就不再问 ip-api.com');
+});
+
+test('界面：只有 ip-api.com 的结果时写“无系数”，不按系数上色', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/library.js'), 'utf8');
+  const start = source.indexOf('function purityLevel('), end = source.indexOf('function nodeStats(');
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(start, end), context);
+  assert.equal(context.purityLevel(null), 'unscored');
+  assert.equal(context.purityText({score: null, residential: false, broadcast: null, provider: 'ip-api.com'}), '无系数 · 机房');
+  assert.equal(context.purityText({score: null, residential: true, broadcast: null, mobile: true}), '无系数 · 住宅 · 手机网络');
+  assert.equal(context.purityDetail({score: null, residential: false, broadcast: null, ip: '203.0.113.8', provider: 'ip-api.com'}), 'ip-api.com 判断（没有系数，也不判断原生/广播） / 机房 IP / 203.0.113.8');
+});
+
+test('the free-node scan asks both services at once and still prefers IPPure', async () => {
+  const fallbackAnswer = {status: 200, text: JSON.stringify({status: 'success', query: '203.0.113.7', proxy: false, hosting: true, mobile: false})};
+  const asked = [];
+  const found = await purityOf(async url => {
+    asked.push(url);
+    if (url !== PROVIDER.url) return fallbackAnswer;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return {status: 200, text: JSON.stringify({ip: '203.0.113.7', fraudScore: 12, isResidential: true, isBroadcast: false})};
+  }, {parallel: true});
+  assert.equal(asked.length, 2, 'both asked before either answered');
+  assert.deepEqual([found.provider, found.score], ['IPPure', 12]);
+  const fallback = await purityOf(async url => (url === PROVIDER.url ? {status: 429, text: ''} : fallbackAnswer), {parallel: true});
+  assert.deepEqual([fallback.provider, fallback.score, fallback.residential], ['ip-api.com', null, false]);
+});

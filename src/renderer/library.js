@@ -43,7 +43,7 @@ function libraryPage() {
   const latency = (n) => nodeOutcome(n.sid, n.name, "latency").r;
   const purityScore = (n) => {
     const r = nodeOutcome(n.sid, n.name, "purity").r;
-    return r?.ok ? r.score : Infinity;
+    return r?.ok ? (Number.isFinite(r.score) ? r.score : 101) : Infinity;
   };
   const visible = rows.filter((n) => libraryIncludeHints || !n.hint);
   const regionCounts = countBy(visible, (n) => nodeRegion(n.name)),
@@ -602,7 +602,7 @@ function confirmDiagnostic(kind, items) {
   }
   libraryConfirm(
     "开始代理检测？",
-    `通过 ${items.length} 个节点访问 ${kind === "ip" ? "IP.SB 优先，GeoJS / ipapi.co / ipwho.is 备用查询出口 IP" : kind === "purity" ? "IPPure 查询出口 IP 的纯净度" : "Cloudflare 检测服务"}。服务可看到代理出口IP。${kind === "speed" ? "手动测速下载约5MB并消耗订阅流量。" : `最多${libraryConcurrency}路并发（可在「并发」中调整，上限16），可取消；连通性失败最多尝试一个备用目标。`}不改变实例网络配置。`,
+    `通过 ${items.length} 个节点访问 ${kind === "ip" ? "IP.SB 优先，GeoJS / ipapi.co / ipwho.is 备用查询出口 IP" : kind === "purity" ? "IPPure 查询出口 IP 的纯净度（IPPure 没回答时改问 ip-api.com）" : "Cloudflare 检测服务"}。服务可看到代理出口IP。${kind === "speed" ? "手动测速下载约5MB并消耗订阅流量。" : `最多${libraryConcurrency}路并发（可在「并发」中调整，上限16），可取消；连通性失败最多尝试一个备用目标。`}不改变实例网络配置。`,
     "diagnostic-start",
     payload,
   );
@@ -702,19 +702,21 @@ function nodeOutcome(sourceId, name, kind) {
 }
 // 纯净度：IPPure 系数越低越纯净。分档只决定颜色：不超过 25% 绿色，26%–50% 黄色，超过 50% 红色。
 function purityLevel(score) {
+  if (!Number.isFinite(score)) return "unscored";
   return score <= 25 ? "good" : score <= 50 ? "fair" : "bad";
 }
 function purityTags(r) {
   return [
     r.residential === true ? "住宅" : r.residential === false ? "机房" : "",
     r.broadcast === true ? "广播" : r.broadcast === false ? "原生" : "",
+    r.mobile === true ? "手机网络" : "",
   ].filter(Boolean);
 }
 function purityText(r) {
-  return [r.score + "%", ...purityTags(r)].join(" · ");
+  return [Number.isFinite(r.score) ? r.score + "%" : "无系数", ...purityTags(r)].join(" · ");
 }
 function purityDetail(r) {
-  return ["IPPure 系数 " + r.score + "%（越低越纯净）", ...purityTags(r).map((tag) => tag + " IP"), r.ip].filter(Boolean).join(" / ");
+  return [Number.isFinite(r.score) ? "IPPure 系数 " + r.score + "%（越低越纯净）" : (r.provider || "备用服务") + " 判断（没有系数，也不判断原生/广播）", ...purityTags(r).map((tag) => tag + " IP"), r.ip].filter(Boolean).join(" / ");
 }
 function nodeStats(sourceId, name) {
   const h = nodeHistory(sourceId, name) || {},

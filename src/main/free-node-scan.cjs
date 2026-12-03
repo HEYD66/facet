@@ -18,6 +18,8 @@ const {purityOf} = require('./ip-purity.cjs');
 
 const BATCH_SIZE = 80;
 const CONCURRENCY = 40;
+// Batches verified at the same time, each through its own core, so a slow batch does not hold up the rest.
+const PARALLEL_BATCHES = 3;
 const PROBE_TIMEOUT_MS = 8000;
 const LOCATE_TIMEOUT_MS = 4000;
 const LOCATE_BUDGET_MS = 9000;
@@ -63,13 +65,13 @@ function testConfiguration(binary, dir, file, signal) {
 }
 // One HTTPS GET through the local listener; resolves with {status, text, latencyMs} once the body is read.
 // Certificates are verified, so a proxy that intercepts TLS does not pass.
-function request(port, user, host, pathname, signal, timeoutMs, limit = 8192) {
+function request(port, user, host, pathname, signal, timeoutMs, limit = 8192, plain = false) {
   return new Promise((resolve, reject) => {
     const started = performance.now();
     let settled = false, tunnel, secure, request;
     const connect = http.request({
-      host: '127.0.0.1', port, method: 'CONNECT', path: host + ':443', agent: false,
-      headers: {Host: host + ':443', 'Proxy-Authorization': 'Basic ' + Buffer.from(user.username + ':' + user.password).toString('base64')}
+      host: '127.0.0.1', port, method: 'CONNECT', path: host + (plain ? ':80' : ':443'), agent: false,
+      headers: {Host: host + (plain ? ':80' : ':443'), 'Proxy-Authorization': 'Basic ' + Buffer.from(user.username + ':' + user.password).toString('base64')}
     });
     const finish = (error, value) => {
       if (settled) return;
@@ -89,7 +91,8 @@ function request(port, user, host, pathname, signal, timeoutMs, limit = 8192) {
       socket.on('error', finish);
       if (settled) return socket.destroy();
       if (response.statusCode !== 200) return finish(Error('代理未建立隧道'));
-      secure = tls.connect({socket, servername: host, checkServerIdentity, ALPNProtocols: ['http/1.1']});
+      // ip-api.com's free tier is plain HTTP; every other request is verified HTTPS.
+      secure = plain ? socket : tls.connect({socket, servername: host, checkServerIdentity, ALPNProtocols: ['http/1.1']});
       secure.on('error', finish);
       // No agent: the request is written to the tunnel that was just opened.
       request = http.get({host, path: pathname, createConnection: () => secure, headers: {Host: host, Accept: '*/*', 'User-Agent': AGENT, Connection: 'close'}}, answer => {
@@ -133,7 +136,8 @@ async function locate(ask, {providers = PROVIDERS, budgetMs = LOCATE_BUDGET_MS, 
 // Reports every candidate it reached a verdict on through onResult(candidate, outcome):
 //   {ok: true, node, ip, countryCode, latencyMs, geo, purity} | {ok: false, reason: 'invalid' | 'failed'}
 // geo is null or the exit-IP check's fields: {ip, countryCode, country, region, city, timezone, isp, provider, queriedAt}.
-// purity is null or IPPure's verdict on the exit: {ip, score, residential, broadcast, provider, queriedAt}.
+// purity is null or a verdict on the exit from IPPure, or from ip-api.com when IPPure gave none (score null):
+//   {ip, score, residential, broadcast, provider, queriedAt}.
 // Candidates left unprobed because done() turned true or the signal aborted are not reported.
 async function verifyBatch(candidates, {binary, root, prepare, signal, onResult, done = () => false, concurrency = CONCURRENCY, probeTimeoutMs = PROBE_TIMEOUT_MS}) {
   const report = (candidate, outcome) => { try { onResult?.(candidate, outcome); } catch {} };
@@ -211,12 +215,10 @@ async function verifyBatch(candidates, {binary, root, prepare, signal, onResult,
         // A node that passed stays usable when no service places it; it is then stored with its country only.
         const ask = (url, timeoutMs) => {
           const target = new URL(url);
-          return request(entry.port, user, target.hostname, target.pathname + target.search, probing, timeoutMs, 65536);
+          return request(entry.port, user, target.hostname, target.pathname + target.search, probing, timeoutMs, 65536, target.protocol === 'http:');
         };
-        const geo = await locate(ask);
-        if (done()) return;
-        // The purity score is extra information as well: without one the node is imported all the same.
-        const purity = await purityOf(ask);
+        // Location and purity are asked at the same time. Purity is extra information as well: without one the node is imported all the same.
+        const [geo, purity] = await Promise.all([locate(ask), purityOf(ask, {parallel: true})]);
         if (done()) return;
         report(entry.candidate, {ok: true, node: entry.node, ...result, geo, purity});
         if (done()) enough.abort();
@@ -230,4 +232,4 @@ async function verifyBatch(candidates, {binary, root, prepare, signal, onResult,
     try { fs.rmSync(dir, {recursive: true, force: true}); } catch {}
   }
 }
-module.exports = {verifyBatch, probe, locate, scanConfiguration, validated, BATCH_SIZE, CONCURRENCY, PROBE_TIMEOUT_MS, PROBE_PROVIDER};
+module.exports = {verifyBatch, probe, locate, scanConfiguration, validated, BATCH_SIZE, CONCURRENCY, PARALLEL_BATCHES, PROBE_TIMEOUT_MS, PROBE_PROVIDER};

@@ -8,7 +8,7 @@ const {parseFreeNodes} = require('../src/main/free-node-parser.cjs');
 const catalog = require('../src/main/free-node-catalog.cjs');
 const {scanConfiguration, validated, locate} = require('../src/main/free-node-scan.cjs');
 const {describe} = require('../src/main/node-evidence.cjs');
-const {FreeNodes, options, nodeName} = require('../src/main/free-nodes.cjs');
+const {FreeNodes, options, nodeName, rejection, describeFilter} = require('../src/main/free-nodes.cjs');
 
 const base64 = text => Buffer.from(text).toString('base64');
 function setup() {
@@ -144,8 +144,12 @@ test('a new free source respects the 30-source limit', async () => {
 });
 
 test('options are validated and defaulted', () => {
-  assert.deepEqual(options({}), {kinds: ['plain', 'encrypted'], target: 30, limit: 400, replace: false});
-  assert.deepEqual(options({kinds: ['encrypted'], target: '500', replace: true}), {kinds: ['encrypted'], target: 500, limit: 500, replace: true});
+  const none = {countries: [], maxLatencyMs: null, maxScore: null, residential: false, native: false};
+  assert.deepEqual(options({}), {kinds: ['plain', 'encrypted'], target: 30, limit: 400, replace: false, filter: none});
+  assert.deepEqual(options({kinds: ['encrypted'], target: '500', replace: true}), {kinds: ['encrypted'], target: 500, limit: 500, replace: true, filter: none});
+  assert.deepEqual(options({filter: {countries: 'us, jp，HK us', maxLatencyMs: '800', maxScore: 0, residential: true, native: 'yes'}}).filter, {countries: ['US', 'JP', 'HK'], maxLatencyMs: 800, maxScore: 0, residential: true, native: false});
+  assert.deepEqual(options({filter: {countries: ['de'], maxLatencyMs: '', maxScore: null}}).filter, {...none, countries: ['DE']});
+  for (const bad of [{filter: 'US'}, {filter: []}, {filter: {countries: ['USA']}}, {filter: {countries: '美国'}}, {filter: {maxLatencyMs: 0}}, {filter: {maxLatencyMs: 8001}}, {filter: {maxScore: -1}}, {filter: {maxScore: 101}}, {filter: {maxScore: 1.5}}]) assert.throws(() => options(bad));
   for (const bad of [{kinds: []}, {kinds: ['vpn']}, {kinds: 'plain'}, {target: 0}, {target: 501}, {target: 1.5}, {limit: 2001}, {target: 50, limit: 10}]) assert.throws(() => options(bad));
   assert.equal(nodeName({candidate: {node: {name: ''}}, node: {type: 'http', tls: true, server: '8.8.8.8', port: 443}, countryCode: 'JP'}), 'JP HTTPS 8.8.8.8:443');
   assert.equal(nodeName({candidate: {node: {name: '官网地址 example'}}, node: {type: 'socks5', server: '2001:4860:4860::8888', port: 1080}, countryCode: ''}), 'SOCKS5 [2001:4860:4860::8888]:1080');
@@ -231,11 +235,72 @@ test('a run downloads lists, verifies in batches, saves the target and records t
   } finally { t.done(); }
 });
 
+test('filters decide which verified nodes count and are imported', async () => {
+  const filter = options({filter: {countries: ['JP', 'US'], maxLatencyMs: 300, maxScore: 20, residential: true, native: true}}).filter;
+  const clean = {ok: true, countryCode: 'JP', latencyMs: 200, geo: {countryCode: 'JP'}, purity: {score: 10, residential: true, broadcast: false}};
+  assert.equal(rejection(clean, filter), '');
+  assert.equal(rejection({...clean, geo: {countryCode: 'DE'}}, filter), 'region', 'the located country wins over the trace');
+  assert.equal(rejection({...clean, geo: null, countryCode: 'US'}, filter), '', 'falls back to the trace country');
+  assert.equal(rejection({...clean, geo: null, countryCode: ''}, filter), 'region');
+  assert.equal(rejection({...clean, latencyMs: 301}, filter), 'latency');
+  assert.equal(rejection({...clean, purity: {...clean.purity, score: 21}}, filter), 'purity');
+  assert.equal(rejection({...clean, purity: {...clean.purity, residential: null}}, filter), 'purity');
+  assert.equal(rejection({...clean, purity: {...clean.purity, broadcast: true}}, filter), 'purity');
+  assert.equal(rejection({...clean, purity: null}, filter), 'purity', 'no IPPure answer cannot meet a purity condition');
+  assert.equal(rejection({...clean, purity: null, countryCode: 'XX', geo: null, latencyMs: 9999}, options({}).filter), '', 'no filter accepts everything');
+  assert.equal(rejection({...clean, purity: null}, options({filter: {countries: 'jp', maxLatencyMs: 500}}).filter), '', 'purity is only required by purity conditions');
+  assert.equal(describeFilter(filter), '地区 JP/US，延迟 ≤ 300 ms，纯净度分数 ≤ 20，仅住宅 IP，仅原生 IP');
+  assert.equal(describeFilter(options({}).filter), '');
+
+  const t = setup();
+  try {
+    // Exits cycle JP, DE, US; latency and purity vary so each condition rejects some.
+    let serial = 0;
+    const service = new FreeNodes(t.controller, {fetchText: listServer(), batchSize: 8, verify: async (batch, context) => {
+      for (const candidate of batch) {
+        if (context.done()) return;
+        const index = serial++, code = ['JP', 'DE', 'US'][index % 3];
+        context.onResult(candidate, {ok: true, node: {...candidate.node}, ip: '9.9.9.' + (index % 250), countryCode: code, latencyMs: index % 4 === 3 ? 900 : 100,
+          geo: {ip: '9.9.9.' + (index % 250), countryCode: code, country: code, region: '', city: '', timezone: 'UTC', isp: '', provider: 'IP.SB', queriedAt: '2026-12-03T00:00:00.000Z'},
+          purity: index % 5 === 4 ? null : {ip: '9.9.9.' + (index % 250), score: index % 2 ? 50 : 5, residential: true, broadcast: false, provider: 'IPPure', queriedAt: '2026-12-03T00:00:01.000Z'}});
+      }
+    }});
+    service.start({target: 4, limit: 200, filter: {countries: 'JP,US', maxLatencyMs: 500, maxScore: 20}});
+    assert.deepEqual(service.snapshot().filter, {countries: ['JP', 'US'], maxLatencyMs: 500, maxScore: 20, residential: false, native: false});
+    await service.work;
+    const state = service.snapshot();
+    assert.deepEqual([state.usable, state.result.imported, state.result.error], [4, 4, '']);
+    assert(state.filtered > 0 && state.filtered === state.filteredBy.region + state.filteredBy.latency + state.filteredBy.purity);
+    assert(state.filteredBy.region > 0 && state.filteredBy.latency > 0 && state.filteredBy.purity > 0);
+    assert.equal(state.checked, state.usable + state.filtered, 'every verified node is either imported or filtered');
+    const source = t.library.get(state.result.sourceId);
+    assert.equal(source.nodes.length, 4);
+    for (const node of source.nodes) {
+      const ip = t.controller.diagnostics.results.get(JSON.stringify([source.id, node.name, 'ip']));
+      const latency = t.controller.diagnostics.results.get(JSON.stringify([source.id, node.name, 'latency']));
+      const purity = t.controller.diagnostics.results.get(JSON.stringify([source.id, node.name, 'purity']));
+      assert(['JP', 'US'].includes(ip.countryCode));
+      assert(latency.latencyMs <= 500);
+      assert(purity.score <= 20);
+    }
+    assert(t.controller.workspace.rows.some(row => /筛选：地区 JP\/US，延迟 ≤ 500 ms，纯净度分数 ≤ 20/.test(row[1])));
+    assert(t.controller.workspace.rows.some(row => /个可用但不符合筛选/.test(row[1])));
+
+    // Nothing passes: the run ends without importing and says so.
+    const strict = new FreeNodes(t.controller, {fetchText: listServer(), verify: accept});
+    strict.start({target: 2, limit: 20, filter: {countries: ['JP']}});
+    await strict.work;
+    const none = strict.snapshot();
+    assert.deepEqual([none.result.imported, none.usable, none.filteredBy.region > 0, none.result.error], [0, 0, true, '']);
+    assert.equal(t.library.get(source.id).nodes.length, 4, 'a run that imports nothing leaves the source alone');
+  } finally { t.done(); }
+});
+
 test('stopping keeps what was verified; failures are reported without saving', async () => {
   const t = setup();
   try {
     let release;
-    const service = new FreeNodes(t.controller, {fetchText: listServer(), verify: async (batch, context) => {
+    const service = new FreeNodes(t.controller, {fetchText: listServer(), parallel: 1, verify: async (batch, context) => {
       context.onResult(batch[0], {ok: true, node: {...batch[0].node}, ip: '9.9.9.9', countryCode: 'US', latencyMs: 30});
       context.onResult(batch[1], {ok: false, reason: 'invalid'});
       await new Promise(resolve => { release = resolve; context.signal.addEventListener('abort', resolve, {once: true}); });
@@ -277,7 +342,7 @@ test('stopping keeps what was verified; failures are reported without saving', a
 
     // A step that ignores the stop signal cannot hold up exit beyond the cap, and still saves nothing.
     let unstick;
-    const stuck = new FreeNodes(t.controller, {fetchText: listServer(), verify: async (batch, context) => {
+    const stuck = new FreeNodes(t.controller, {fetchText: listServer(), parallel: 1, verify: async (batch, context) => {
       context.onResult(batch[0], {ok: true, node: {...batch[0].node}, ip: '9.9.9.9', countryCode: 'US', latencyMs: 30});
       await new Promise(resolve => { unstick = resolve; });
     }});
@@ -330,4 +395,43 @@ test('a verified node is placed by the first service that returns a country and 
   let clock = 0, calls = 0;
   assert.equal(await locate(async (_url, timeoutMs) => { calls++; clock += timeoutMs; throw Error('timeout'); }, {budgetMs: 6000, now: () => clock}), null);
   assert.equal(calls, 2);
+});
+
+test('an ip-api.com verdict meets the residential filter but never a score or native condition', () => {
+  const fallback = {ok: true, countryCode: 'US', latencyMs: 100, geo: {countryCode: 'US'}, purity: {score: null, residential: true, broadcast: null, provider: 'ip-api.com'}};
+  assert.equal(rejection(fallback, options({filter: {residential: true}}).filter), '');
+  assert.equal(rejection({...fallback, purity: {...fallback.purity, residential: false}}, options({filter: {residential: true}}).filter), 'purity');
+  assert.equal(rejection(fallback, options({filter: {maxScore: 50}}).filter), 'purity');
+  assert.equal(rejection(fallback, options({filter: {native: true}}).filter), 'purity');
+});
+
+test('batches run side by side, and one that fails stops the others', async () => {
+  const t = setup();
+  try {
+    let active = 0, peak = 0, calls = 0;
+    const service = new FreeNodes(t.controller, {fetchText: listServer(), batchSize: 2, verify: async (batch, context) => {
+      calls++; active++; peak = Math.max(peak, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        for (const candidate of batch) if (!context.done()) context.onResult(candidate, {ok: true, node: {...candidate.node}, ip: '9.9.9.9', countryCode: 'US', latencyMs: 30});
+      } finally { active--; }
+    }});
+    service.start({target: 12, limit: 40});
+    await service.work;
+    assert.equal(peak, 3, 'three batches at once by default');
+    assert.deepEqual([service.snapshot().result.imported, service.snapshot().result.error], [12, '']);
+    assert(calls >= 6 && calls < 20, 'no new batch once the target is met');
+
+    let started = 0, stopped = 0;
+    const failing = new FreeNodes(t.controller, {fetchText: listServer(), batchSize: 2, verify: async (batch, context) => {
+      if (started++ === 0) { await new Promise(resolve => setTimeout(resolve, 20)); throw Error('验证内核意外退出'); }
+      await new Promise(resolve => context.signal.addEventListener('abort', resolve, {once: true}));
+      stopped++;
+      context.signal.throwIfAborted();
+    }});
+    failing.start({target: 5, limit: 40});
+    await failing.work;
+    assert.deepEqual([failing.snapshot().running, started, stopped], [false, 3, 2]);
+    assert.match(failing.snapshot().result.error, /验证内核意外退出/);
+  } finally { t.done(); }
 });
