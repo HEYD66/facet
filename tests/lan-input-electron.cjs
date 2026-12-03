@@ -36,6 +36,8 @@ app.whenReady().then(async()=>{try{
  phone=new BrowserWindow({width:420,height:780,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone-input'}});
  phone.webContents.setWebRTCIPHandlingPolicy('default');const tapUi=code=>phone.webContents.executeJavaScript(code,true),look=code=>phone.webContents.executeJavaScript(code);
  await phone.loadURL(entry+'/?k='+key);await wait(()=>look('typeof facetLan==="object"&&facetLan.state().connected&&document.querySelectorAll("#instances button").length===1'),'instance list on the phone');
+ // 这个测试在画面上操作：打开方式选「电脑画面」（默认是手机原生）。
+ await tapUi('document.querySelector(\'#opens button[data-open="cast"]\').click()');
  await tapUi('document.querySelector("#instances button").click()');
  await wait(async()=>{const s=await look('facetLan.state()');return s.peer==='connected'&&s.width>0&&s.playing;},'picture on the phone');
  await wait(()=>look('!!facetLan.state().page'),'page state on the phone');

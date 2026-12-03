@@ -183,12 +183,14 @@ function cleanView(value) {
 
 // instances(): [{id, name, status, title}] for the list shown on the phone.
 // cast: {start(viewer, instanceId), signal(viewerId, data), stop(viewerId)}; viewer = {id, localAddress, remoteAddress, send(data), end(reason)}.
+// web: 手机原生网页（lan-web.cjs 的 LanWeb），{open(instanceId, url, phoneHost), close(), dropSockets()}；没有时只能看画面。
 class LanAccess {
-  constructor({file, settings, instances = () => [], cast = null, host = '0.0.0.0', interfaces = () => os.networkInterfaces(), log = () => {}, onViewers = () => {}} = {}) {
+  constructor({file, settings, instances = () => [], cast = null, web = null, host = '0.0.0.0', interfaces = () => os.networkInterfaces(), log = () => {}, onViewers = () => {}} = {}) {
     this.file = file;
     this.settings = normalizeSettings(settings);
     this.instances = instances;
     this.cast = cast;
+    this.web = web;
     this.host = host;
     this.interfaces = interfaces;
     this.log = log;
@@ -218,7 +220,7 @@ class LanAccess {
     const rekeyed = next.key !== this.settings.key;
     this.settings = this.file ? saveSettings(this.file, next) : next;
     // A new key ends every session opened with the old one.
-    if (rekeyed) this.dropViewers('密钥已更换，请重新扫码');
+    if (rekeyed) { this.dropViewers('密钥已更换，请重新扫码'); this.web?.dropSockets(); }
     if (!next.enabled) await this.stop();
     else {
       // A switch that could not be turned on is saved as off; the reason stays visible in the settings card.
@@ -270,6 +272,7 @@ class LanAccess {
     this.dropViewers('电脑上已关闭手机访问');
     this.sockets = null;
     this.pages = null;
+    try { await this.web?.close(); } catch {}
     if (server) {
       server.closeAllConnections?.();
       await new Promise(resolve => server.close(() => resolve()));
@@ -300,6 +303,13 @@ class LanAccess {
           const url = webURL(message.url);
           if (!url) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址');
           await this.cast?.open?.(viewer.instance, url);
+        } else if (message.type === 'web') {
+          // 手机原生打开：手机自己去这个地址，网页经所选实例转发（lan-web.cjs）。
+          const url = webURL(message.url);
+          if (!url) throw Error('仅允许不含用户名密码的 HTTP/HTTPS 网址');
+          if (!this.web) throw Error('手机原生网页还没有准备好');
+          viewer.push({type: 'goto', url: await this.web.open(viewer.instance, url, viewer.localAddress)});
+          return;
         } else {
           const action = String(message.action || '');
           if (!['activate', 'close', 'new'].includes(action)) throw Error('不认识的操作');
@@ -352,6 +362,11 @@ class LanAccess {
   list() {
     try { return (this.instances() || []).slice(0, 200).map(row => ({id: String(row.id), name: String(row.name || '').slice(0, 80), status: String(row.status || 'stopped'), node: String(row.node || '').slice(0, 80), title: String(row.title || '').slice(0, 120)})); }
     catch { return []; }
+  }
+  // 手机原生网页的端口用同一个密钥 Cookie（Cookie 不分端口，首页存下的那个各端口都收得到）。
+  keyMatches(cookieHeader) {
+    const cookie = cookieValue(cookieHeader, COOKIE);
+    return !!cookie && !!this.settings.key && sameText(cookie, this.settings.key);
   }
   // Who is asking, by what name, and with which key.
   // Who is asking and whether they hold the key: in the address (?k=) or in the cookie from an earlier visit.
@@ -460,7 +475,7 @@ class LanAccess {
           catch (error) { viewer.push({type: 'note', text: String(error?.message || '没有做成').slice(0, 200)}); }
           this.pushPage(viewer);
         } else if (message.type === 'leave') leave();
-        else if (['use', 'open', 'tab', 'sites-save'].includes(message.type)) {
+        else if (['use', 'open', 'web', 'tab', 'sites-save'].includes(message.type)) {
           // Remembered so that a picture asked for right after it starts on the tab this opens or switches to.
           const work = this.home(viewer, message);
           viewer.pending = work;

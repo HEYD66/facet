@@ -49,7 +49,8 @@ h2{margin:0;font-size:14px;font-weight:500;color:var(--muted)}
 .blank{display:grid;gap:4px;justify-items:center;padding:26px 16px;border-radius:20px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);text-align:center}
 .blank b{font-size:16px}
 .blank span{color:var(--muted);font-size:13.5px}
-.rows{display:grid;gap:8px}
+/* The single column may shrink below the width of its longest line: a long title is cut with "…" instead of making the page wider than the screen. */
+.rows{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .rows li{display:flex;align-items:stretch;gap:8px}
 .rows .item{flex:1;min-width:0;display:flex;align-items:center;gap:12px;min-height:62px;padding:10px 16px;border:1px solid transparent;border-radius:18px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);text-align:left}
 .rows button.item:active{background:#f9eef1}
@@ -61,9 +62,9 @@ h2{margin:0;font-size:14px;font-weight:500;color:var(--muted)}
 .rows .running .dot{background:#4fb863}
 .rows .side{flex:none;min-width:56px;padding:0 12px;border:0;border-radius:18px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07);color:var(--muted);font-size:16px}
 .rows .current{border-color:var(--accent)}
-#layouts{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
-#layouts button{min-height:46px;border:1px solid transparent;border-radius:14px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07)}
-#layouts button[aria-pressed="true"]{border-color:var(--accent);background:var(--soft);color:var(--accent);font-weight:600}
+#layouts,#opens{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+#layouts button,#opens button{min-height:46px;border:1px solid transparent;border-radius:14px;background:var(--card);box-shadow:0 1px 3px rgba(120,60,80,.07)}
+#layouts button[aria-pressed="true"],#opens button[aria-pressed="true"]{border-color:var(--accent);background:var(--soft);color:var(--accent);font-weight:600}
 #tabbar{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);padding:6px 8px calc(6px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:#fff}
 #tabbar button{display:grid;justify-items:center;gap:2px;padding:4px 0;border:0;background:none;color:var(--muted);font-size:11.5px}
 #tabbar svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}

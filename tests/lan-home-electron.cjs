@@ -10,13 +10,16 @@ const results=[],errors=[],sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const wait=async(fn,label,n=200)=>{let last;for(let i=0;i<n;i++){try{if(last=await fn())return last;}catch{}await sleep(50);}throw Error('Timeout '+label);};
 const pass=name=>{results.push(name);console.log('PASS '+name);};
 process.on('uncaughtException',error=>{errors.push('uncaught: '+(error?.stack||error));console.error(error);});
-setTimeout(()=>{console.error('WATCHDOG');app.exit(2);},120000).unref();
+setTimeout(()=>{console.error('WATCHDOG');app.exit(2);},180000).unref();
 const PAGES={'/':['page one','#1e5fd0',0],'/two':['page two','#1fa043',300],'/slow':['slow page','#c62828',4000]};
 const html=(title,color)=>`<!doctype html><title>${title}</title><body style="margin:0;height:100vh;background:${color}"><h1 style="margin:0;padding:30px;color:#fff;font:700 28px sans-serif">${title}</h1>`;
 const output=path.resolve('release/local-lan/source-output');
 let win,c,server,six,phone,access,cast,closeLan;
 app.whenReady().then(async()=>{try{
- server=http.createServer((request,response)=>{const row=PAGES[request.url.split('?')[0]]||PAGES['/'];setTimeout(()=>{response.setHeader('Content-Type','text/html; charset=utf-8');response.setHeader('Cache-Control','no-store');response.end(html(row[0],row[1]));},row[2]);});
+ server=http.createServer((request,response)=>{
+  // /echo answers with the body it got: the phone's native page checks that a POST body arrives at the site.
+  if(request.method==='POST'&&request.url.split('?')[0]==='/echo'){const chunks=[];request.on('data',c=>chunks.push(c));request.on('end',()=>{response.setHeader('Content-Type','text/plain; charset=utf-8');response.end(Buffer.concat(chunks));});return;}
+  const row=PAGES[request.url.split('?')[0]]||PAGES['/'];setTimeout(()=>{response.setHeader('Content-Type','text/html; charset=utf-8');response.setHeader('Cache-Control','no-store');response.end(html(row[0],row[1]));},row[2]);});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const port0=server.address().port,source='http://127.0.0.1:'+port0,other='http://localhost:'+port0;
  // "localhost" is another site than 127.0.0.1 for the browser, so going from one to the other replaces the page's frame.
  six=http.createServer((request,response)=>server.emit('request',request,response));await new Promise(r=>{six.once('error',r);six.listen(port0,'::1',r);});
@@ -28,7 +31,7 @@ app.whenReady().then(async()=>{try{
  await ui(`localOpen.add(${JSON.stringify(a.id)});route('browser',${JSON.stringify(a.id)})`);await wait(()=>wc().getTitle()==='page one','instance page');
  // 实例不显示在电脑上：用户在手机上用的时候，电脑上多半开着别的东西。
  await ui(`route('settings')`);await wait(()=>!r().view.getVisible(),'instance not shown on the computer');
- closeLan=installLanAccess(c,root,{host:'127.0.0.1'});access=c.lanAccess;cast=access.cast;await access.save({enabled:true});
+ closeLan=installLanAccess(c,root,{host:'127.0.0.1',allowLoopback:true});access=c.lanAccess;cast=access.cast;await access.save({enabled:true});
  const {port,key}=access.settings,entry='http://127.0.0.1:'+port,file=path.join(root,'lan-access.json');
 
  phone=new BrowserWindow({width:420,height:860,show:true,title:'phone stand-in',webPreferences:{sandbox:true,contextIsolation:true,partition:'lan-test-phone-home'}});
@@ -53,6 +56,9 @@ app.whenReady().then(async()=>{try{
  assert.deepEqual(await look('[...document.querySelectorAll("#tabbar button")].map(node=>node.textContent.trim())'),['首页','标签页','AI','我的']);
  await shot('phone-home.png');
  pass('The phone opens on its home page: the running instance and its node, the page it is on, the default shortcuts, and the bar 首页 / 标签页 / AI / 我的');
+ // 默认是手机原生；下面先看「电脑画面」，最后再看手机原生。
+ assert.equal((await state()).opening,'web');
+ await view('me');await tap('document.querySelector(\'#opens button[data-open="cast"]\').click()');assert.equal((await state()).opening,'cast');await view('home');
 
  // 常用站点：在手机上添加和删除，存在电脑上（清掉手机浏览器的数据也还在）。
  await tap('document.getElementById("edit").click()');assert.equal(await look('document.querySelectorAll("#sites .remove").length'),8);
@@ -76,6 +82,8 @@ app.whenReady().then(async()=>{try{
  await home();
  await wait(async()=>await text('resumeTitle')==='page two','the home page shows the page the instance is on now');
  assert.deepEqual(await look('[...document.querySelectorAll("#recent b")].map(node=>node.textContent)'),['page two','page one']);assert.equal(await hidden('norecent'),true);
+ // 很长的标题用「…」截断，不把页面撑得比屏幕还宽（2026-12-04 真机上「最近打开」里的长标题让首页变宽、整页被缩小）。
+ assert.equal(await look(`(()=>{const row=document.querySelector('#recent li').cloneNode(true);row.querySelector('b').textContent='Arena | Benchmark & Compare the Best AI Models '.repeat(4);document.getElementById('recent').append(row);const wide=document.documentElement.scrollWidth-document.documentElement.clientWidth;row.remove();return wide;})()`),0,'a long title does not make the home page wider than the screen');
  // 「继续」回到画面，不换页面。
  await tap('document.getElementById("resume").click()');await wait(onStage,'resume goes to the picture');await shows('/two','the picture of the page that was open');assert.equal(wc().getURL(),other+'/two');
  await home();
@@ -128,6 +136,43 @@ app.whenReady().then(async()=>{try{
  await tap('document.querySelector("#instances button[data-id]").click()');await wait(onStage,'to the picture of the instance');await shows('/slow','the picture of the chosen instance');
  await home();
  pass('我的 lists every instance; a running one is opened with a tap, one that is not running is only listed; the layout can be chosen there');
+
+ // 手机原生：选了以后，点实例只是选中它；打开的网址在手机自己的浏览器里打开，地址是电脑上给这个实例和这个网站的端口，
+ // 页面注入了改地址的脚本。电脑上的实例不跟着去，也没有画面。
+ await view('me');await tap('document.querySelector(\'#opens button[data-open="web"]\').click()');assert.equal((await state()).opening,'web');
+ await tap('document.querySelector("#instances button[data-id]").click()');await wait(async()=>(await state()).shown==='home','choosing an instance goes back to the home page');assert.equal(await onShell(),true);assert.equal(cast.casts.size,0);
+ const instanceAt=wc().getURL();
+ await type('query',source+'/two');await tap('document.getElementById("find").requestSubmit()');
+ const phoneAt=()=>{try{return new URL(phone.webContents.getURL());}catch{return null;}};
+ await wait(()=>{const u=phoneAt();return u&&u.hostname==='127.0.0.1'&&u.pathname==='/two'&&![port,port0].includes(Number(u.port));},'the phone itself goes to the page on its own port');
+ await wait(()=>phone.webContents.getTitle()==='page two','the page is shown in the phone browser');
+ assert.equal(await look('window.__facetShim===true'),true,'the page carries the injected script');
+ const webPort=Number(phoneAt().port);
+ // 网页用 Request 对象发 POST（YouTube 的视频请求就是这样，发往别的来源，经网关）：换成手机地址以后，请求体还在。
+ // 发往 localhost 这个来源：手机地址也是 127.0.0.1，同一个主机的地址会被当成已经是手机地址。
+ const echoed=await look(`fetch(new Request(${JSON.stringify(other+'/echo')},{method:'POST',body:new TextEncoder().encode('hello 你好')})).then(r=>r.text())`);
+ assert.equal(echoed,'hello 你好','the body of a POST made with a Request object reaches the site');
+ assert.equal(await look(`fetch(${JSON.stringify(other+'/echo')},{method:'POST',body:'plain'}).then(r=>r.text())`),'plain','and with an address and options');
+ assert.equal(await look(`fetch(new Request('/echo',{method:'POST',body:'same origin'})).then(r=>r.text())`),'same origin','and to the page’s own origin');
+ // 实例搜索栏：网页顶部一条，写着实例名和网页的真实地址；网站自己固定在顶部的标题栏往下挪一条栏的高度，收起后复原。
+ await wait(async()=>(await look('window.__facetBar.info().shown')),'the instance search bar is on the page');
+ const barInfo=await look('JSON.stringify(window.__facetBar.info())');assert.equal(JSON.parse(barInfo).instance,a.name);assert.equal(JSON.parse(barInfo).value,'127.0.0.1:'+port0+'/two');
+ assert.equal(await look(`(()=>{const h=document.createElement('div');h.id='siteHeader';h.style.cssText='position:fixed;top:0;left:0;right:0;height:40px;background:#000';document.body.appendChild(h);window.__facetBar.adjust();return [Math.round(h.getBoundingClientRect().top),getComputedStyle(document.documentElement).marginTop].join(' ');})()`),'44 44px','a fixed site header and the page move down by the height of the bar');
+ assert.equal(await look(`(window.__facetBar.fold(true),[Math.round(document.getElementById('siteHeader').getBoundingClientRect().top),document.documentElement.style.marginTop||'none'].join(' '))`),'0 none','folding the bar puts them back');
+ await look('window.__facetBar.fold(false)');
+ assert.equal(await look('window.__facetBar.target("hello world")'),'https://www.bing.com/search?q=hello%20world','words are searched for');assert.equal(await look('window.__facetBar.target("example.com/a")'),'https://example.com/a');
+ // 在栏里打开另一个网站：经网关跳到这个网站在这个实例下自己的端口。
+ await look(`window.__facetBar.go(${JSON.stringify(other+'/two')})`);
+ await wait(()=>{const u=phoneAt();return u&&u.hostname==='127.0.0.1'&&u.pathname==='/two'&&![port,port0,webPort].includes(Number(u.port));},'the bar opens another site on its own port of this instance');
+ await wait(()=>phone.webContents.getTitle()==='page two','that site is shown');
+ assert.equal(await look('window.__facetBar.info().value'),'localhost:'+port0+'/two');
+ assert.equal(wc().getURL(),instanceAt,'the instance on the computer stays where it was');assert.equal(cast.casts.size,0);
+ // 同一个实例再开同一个网站，还是这个端口。
+ await phone.loadURL(entry+'/');await wait(async()=>{const s=await state();return s.connected&&s.current===a.id&&s.opening==='web';},'back on the home page, still opening in this browser');
+ await type('query',source+'/');await tap('document.getElementById("find").requestSubmit()');
+ await wait(()=>{const u=phoneAt();return u&&Number(u.port)===webPort&&u.pathname==='/';},'the same site keeps its port');await wait(()=>phone.webContents.getTitle()==='page one','page one in the phone browser');
+ await phone.loadURL(entry+'/');await wait(async()=>(await state()).connected,'back on the home page');
+ pass('手机原生: choosing an instance only selects it; an address opens in the phone browser on the port of this instance and site, with the injected script, and the instance on the computer does not move');
 
  // 实例停了：首页说明没有正在运行的实例，点站点不会做什么。
  await c.stop(a.id);await wait(async()=>(await state()).current==='','no instance in use');

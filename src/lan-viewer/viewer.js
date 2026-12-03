@@ -22,6 +22,12 @@
   let layout = 0;
   // Nothing saved yet means the first entry; only a saved choice can select the computer's layout.
   try { const saved = localStorage.getItem('facet-layout'); if (saved !== null) layout = Math.max(0, LAYOUTS.findIndex(row => String(row[0]) === saved)); } catch {}
+  // How an address chosen here is opened. 'web': in this phone's own browser, as the site's phone version, with the
+  // requests carried by the chosen instance (its login and its node); the computer answers with the address to go to.
+  // 'cast': in the instance on the computer, and this phone watches its picture.
+  const OPENS = [['web', '手机原生'], ['cast', '电脑画面']];
+  let opening = 'web', going = '';
+  try { if (localStorage.getItem('facet-open') === 'cast') opening = 'cast'; } catch {}
 
   // The key this page was opened with, if it is still in the address. It is also sent when the channel to the
   // computer is opened, so the page works in a browser that keeps no cookies. When the browser did keep the cookie,
@@ -158,6 +164,13 @@
       button.setAttribute('aria-pressed', String(index === layout));
       return button;
     }));
+    $('opens').replaceChildren(...OPENS.map(([value, label]) => {
+      const button = el('button', '', label);
+      button.type = 'button';
+      button.dataset.open = value;
+      button.setAttribute('aria-pressed', String(value === opening));
+      return button;
+    }));
   }
   // What was typed into a search-or-address box: an address is opened as it is, anything else is searched for
   // (with Bing, the page the application itself opens in a new tab).
@@ -173,16 +186,34 @@
     if (!/\s/.test(value) && /^[^\s/?#]+\.[^\s/?#.:]{2,}(:\d+)?([/?#].*)?$/.test(value)) return 'https://' + value;
     return 'https://www.bing.com/search?q=' + encodeURIComponent(value);
   }
-  // Opens an address in the current instance and goes to its picture.
+  // Opens an address with the current instance: in this browser (web) or in the instance, then its picture (cast).
   function openURL(url) {
     if (!url) return;
     // The computer checks every address again; this only saves a trip to the picture for one that cannot be opened.
     if (!/^https?:\/\//i.test(url)) { toast('只能打开 http 或 https 网页'); return; }
     if (!current) { toast('电脑上还没有正在运行的实例，请先在电脑上的千面里启动一个'); return; }
+    if (opening === 'web') {
+      // A new tab on the computer means nothing here: the page opens in this browser.
+      fresh = false;
+      $('fresh').hidden = true;
+      going = url;
+      toast('正在打开…');
+      send({type: 'web', url});
+      return;
+    }
     if (fresh) send({type: 'tab', action: 'new', url}); else send({type: 'open', url});
     fresh = false;
     $('fresh').hidden = true;
     watch(current);
+  }
+  // Where the computer says the page lives for this phone. Only an address on this same computer is followed.
+  function follow(url) {
+    if (!going) return;
+    going = '';
+    let next;
+    try { next = new URL(url); } catch { return; }
+    if (next.protocol !== 'http:' || next.hostname !== location.hostname) return;
+    location.assign(next.href);
   }
 
   function closePeer() {
@@ -283,7 +314,8 @@
     }
     else if (message.type === 'sites' && Array.isArray(message.sites)) { sites = message.sites; renderSites(); }
     else if (message.type === 'tabs' && message.id === current) { tabsInfo = message; renderTabs(); }
-    else if (message.type === 'note' && !watching) toast(String(message.text || ''));
+    else if (message.type === 'goto' && !watching) follow(String(message.url || ''));
+    else if (message.type === 'note' && !watching) { going = ''; toast(String(message.text || '')); }
     else if (message.type === 'signal' && watching && message.data) signal(message.data).catch(() => notice('画面接通失败，请返回后重试'));
     else if (message.type === 'page' && watching) showPage(message);
     else if (message.type === 'note' && watching) { notice(String(message.text || '')); clearTimeout(noteTimer); noteTimer = setTimeout(() => notice(''), 3500); }
@@ -497,8 +529,29 @@
   // ---- 千面手机版 ----
   $('tabbar').addEventListener('click', event => { const button = event.target.closest('button[data-view]'); if (button) show(button.dataset.view); });
   $('current').addEventListener('click', () => show('me'));
-  list.addEventListener('click', event => { const button = event.target.closest('button[data-id]'); if (button) watch(button.dataset.id); });
-  $('resume').addEventListener('click', () => { if (current) watch(current); });
+  // Choosing an instance: in the picture mode it opens its picture at once; otherwise it only becomes the current one.
+  list.addEventListener('click', event => {
+    const button = event.target.closest('button[data-id]');
+    if (!button) return;
+    if (opening === 'cast') { watch(button.dataset.id); return; }
+    pick(button.dataset.id);
+    render();
+    renderTabs();
+    show('home');
+  });
+  // 正在浏览: the picture of the page, or that page opened here.
+  $('resume').addEventListener('click', () => {
+    if (!current) return;
+    const info = tabsInfo && tabsInfo.id === current ? tabsInfo : null, active = info && info.tabs.find(tab => tab.active);
+    if (opening === 'web' && active && /^https?:\/\//i.test(active.url || '')) openURL(active.url); else watch(current);
+  });
+  $('opens').addEventListener('click', event => {
+    const button = event.target.closest('button[data-open]');
+    if (!button) return;
+    opening = button.dataset.open === 'cast' ? 'cast' : 'web';
+    try { localStorage.setItem('facet-open', opening); } catch {}
+    renderLayouts();
+  });
   $('nofresh').addEventListener('click', () => { fresh = false; $('fresh').hidden = true; });
   $('find').addEventListener('submit', event => {
     event.preventDefault();
@@ -527,6 +580,11 @@
   $('tablist').addEventListener('click', event => {
     const tab = event.target.closest('button[data-tab]'), close = event.target.closest('button[data-close]');
     if (close) send({type: 'tab', action: 'close', tabId: close.dataset.close});
+    else if (tab && current && opening === 'web') {
+      // A tab of the computer opened here: the same address in this browser.
+      const info = tabsInfo && tabsInfo.id === current ? tabsInfo : null, row = info && info.tabs.find(item => item.id === tab.dataset.tab);
+      if (row && /^https?:\/\//i.test(row.url || '')) openURL(row.url); else toast('这个标签页还没有打开网页');
+    }
     else if (tab && current) { send({type: 'tab', action: 'activate', tabId: tab.dataset.tab}); watch(current); }
   });
   // A new tab is opened together with its address: the next address chosen on the home page goes into a new tab.
@@ -541,7 +599,7 @@
   $('sound').addEventListener('click', () => play());
   // For checks from the computer side: what the page currently has.
   window.facetLan = {
-    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
+    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], opening, going, current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
     target,
     // Where a point of the picture (fractions of its width and height) is on this screen.
     point: (x, y) => { const at = locate(innerWidth / 2, video.getBoundingClientRect().top + video.getBoundingClientRect().height / 2); return at ? {x: at.left + x * at.width, y: at.top + y * at.height, width: at.width, height: at.height} : null; },

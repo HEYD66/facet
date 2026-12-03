@@ -69,6 +69,8 @@ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'lan-access.json'),'utf8'
 
  const stats=()=>look('facetLan.stats()'),state=()=>look('facetLan.state()');
  const flowing=async(label,ms=2000)=>{const before=await stats();await sleep(ms);const after=await stats();const frames=after.frames-before.frames;if(frames<ms/1000*10)assert.fail(label+': only '+frames+' frames in '+ms+' ms; phone='+JSON.stringify(await state())+' caster='+JSON.stringify(await cast.window?.webContents.executeJavaScript('[...casts.values()].map(x=>[x.connection.connectionState,x.connection.iceConnectionState,...x.stream.getTracks().map(t=>t.kind+":"+t.readyState+(t.muted?":muted":""))])').catch(e=>e.message))+' view='+JSON.stringify({visible:c.runtimes.get(a.id).view.getVisible(),bounds:c.runtimes.get(a.id).view.getBounds(),title:wc().getTitle()}));return {frames,audio:after.audioPackets-before.audioPackets};};
+ // 这个测试看的是画面：打开方式选「电脑画面」（默认是手机原生）。
+ await tap('document.querySelector(\'#opens button[data-open="cast"]\').click()');assert.equal((await state()).opening,'cast');
  await tap('document.querySelector("#instances button").click()');
  await wait(async()=>{const s=await state();return s.peer==='connected'&&s.width>0&&s.playing;},'picture on the phone');
  const first=await flowing('visible instance');const shown=await state();

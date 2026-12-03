@@ -337,8 +337,9 @@ class LanCast {
   }
 }
 // Creates the entry and its casting side for this controller and starts the entry when it was left switched on.
-// Returns the function that shuts both down. host is only given by tests, which stay on the loopback address.
-function installLanAccess(controller, dir, {host} = {}) {
+// Returns the function that shuts both down. host and allowLoopback are only given by tests, which stay on the
+// loopback address and serve their sites from it (allowLoopback lets the phone's own pages reach 127.0.0.1).
+function installLanAccess(controller, dir, {host, allowLoopback = false} = {}) {
   const {LanAccess, loadSettings} = require('./lan-access.cjs');
   const file = path.join(dir, 'lan-access.json'), log = (text, level = 'INFO') => { try { controller.workspace.log('application', text, level); } catch {} };
   let settings;
@@ -346,6 +347,9 @@ function installLanAccess(controller, dir, {host} = {}) {
   catch (error) { log(error.message + '；手机访问保持关闭', 'WARN'); settings = {enabled: false}; }
   const cast = new LanCast(controller);
   const access = new LanAccess({file, settings, instances: () => instanceList(controller), cast, log, onViewers: () => controller.emit(), ...(host ? {host} : {})});
+  // 手机原生网页：每个「实例 + 网站」一个端口，端口记录存在 lan-web-ports.json，换了手机也不变。
+  const {LanWeb} = require('./lan-web.cjs');
+  access.web = new LanWeb({controller, file: path.join(dir, 'lan-web-ports.json'), keyMatches: header => access.keyMatches(header), lanPort: () => access.settings.port, log, allowLoopback: allowLoopback === true, ...(host ? {host} : {})});
   controller.lanAccess = access;
   if (access.settings.enabled) access.start().catch(error => log(error.message, 'WARN')).finally(() => { if (controller.lanAccess === access) controller.emit(); });
   return async () => {
