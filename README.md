@@ -8,7 +8,7 @@
 
 > AI 或自动化工具接手本项目时，请先阅读根目录 [`AGENTS.md`](AGENTS.md)，再阅读 [`docs/AI-CONTROL-HANDOFF.md`](docs/AI-CONTROL-HANDOFF.md)。
 
-本版变更见 [v0.2.26 更新说明](docs/releases/v0.2.26.md)。扩展支持范围与兼容边界见 [扩展兼容层](docs/EXTENSION-COMPATIBILITY.md)，不代表所有 Chrome 插件完整兼容。环境随机方案与组合规则见 [指纹候选库](docs/FINGERPRINT-CATALOG.md)。
+本版变更见 [v0.2.26 更新说明](docs/releases/v0.2.26.md)。扩展支持范围与兼容边界见 [扩展兼容层](docs/EXTENSION-COMPATIBILITY.md)，不代表所有 Chrome 插件完整兼容。
 
 如果千面对你有帮助，欢迎点一下 **Star**，帮助更多人发现这个项目。
 
@@ -191,7 +191,7 @@ Windows 安装版在主界面加载完成后立即异步检查一次更新，随
 
 ## 环境配置说明
 
-源码新增设备候选库与组合生成，保留旧预设；使用入口、验证及内核限制见 [指纹候选库](docs/FINGERPRINT-CATALOG.md)。该功能尚未随公开版本发布。
+源码新增设备候选库与组合生成，保留旧预设。该功能尚未随公开版本发布。
 
 环境设置用于区分实例的浏览参数，可能影响网站兼容性。部分高级覆盖会改变网页读取的图形、音频或布局结果，遇到异常可关闭相应选项并重启实例。
 

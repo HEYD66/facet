@@ -7,3 +7,5 @@ release/
 # Local unfinished work and personal notes are not release sources.
 /src/main/subscription-proxy.cjs
 /.local-dev/
+# Fingerprint catalog notes stay local.
+/docs/FINGERPRINT-CATALOG.md
