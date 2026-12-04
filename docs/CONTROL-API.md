@@ -84,7 +84,7 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 | `library-free-start` | `kinds?`（`["plain","encrypted"]` 的非空子集，默认两者）、`target?`（1–500，默认 30）、`limit?`（1–2000 且不小于 `target`，默认 `max(400,target)`）、`replace?`（布尔，默认 false）、`filter?`（见下文） | 立即返回 `{started:true,id}`，任务在后台运行 |
 | `library-free-cancel` | 无 | `{cancelled:true}`；没有任务时 `{cancelled:false}` |
 
-`filter`（2026-12-03 起，可省略；各项都不填即不筛选）：`countries?`（两位国家或地区代码数组，或逗号分隔的字符串，如 `"US,JP"`，按查询到的出口国家判断，查不到时用 Cloudflare 返回的国家）、`maxLatencyMs?`（1–8000，验证时的 HTTPS 首响应延迟）、`maxScore?`（0–100，IPPure 分数，越低越干净）、`residential?`（布尔，只要住宅 IP）、`native?`（布尔，只要原生 IP、不要广播 IP）。验证通过但不符合的节点不导入、不计入 `target`；后三项需要 IPPure 的结果，没有结果的节点视为不符合。
+`filter`（v0.2.26 起，可省略；各项都不填即不筛选）：`countries?`（两位国家或地区代码数组，或逗号分隔的字符串，如 `"US,JP"`，按查询到的出口国家判断，查不到时用 Cloudflare 返回的国家）、`maxLatencyMs?`（1–8000，验证时的 HTTPS 首响应延迟）、`maxScore?`（0–100，IPPure 分数，越低越干净）、`residential?`（布尔，只要住宅 IP）、`native?`（布尔，只要原生 IP、不要广播 IP）。验证通过但不符合的节点不导入、不计入 `target`；后三项需要 IPPure 的结果，没有结果的节点视为不符合。
 
 `plain` 是公开 HTTP / SOCKS5 代理，`encrypted` 是其他协议节点。同一时间只有一个任务，重复启动返回错误。参数无效、正在切换代理模式、节点网络设置异常、内置 Mihomo 缺失、节点源已达 30 个且还没有免费节点源、或免费节点源已满 3000 个时拒绝启动。
 
@@ -97,7 +97,7 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 
 `running:false` 且 `id` 与启动时返回的一致才算结束，再核对 `result.imported` 以及 `library[]` 中 `free:true` 的源（`fetchedAt` 为最近一次获取时间；它固定排在 `library[]` 第一个，按 `id` 或 `free` 查找，不要按序号）。候选节点通过内置 Mihomo 的临时内核访问 `https://www.cloudflare.com/cdn-cgi/trace`，返回出口 IP 才算可用；随后经同一节点依次询问出口 IP 查询服务（IP.SB、GeoJS、ipapi.co、ipwho.is，单个 4 秒、合计 9 秒以内），取得国家、地区、城市、时区和运营商。验证结果同时写入该节点的连通性和出口 IP 记录，字段与 `diagnostic-start` 的 `ip` 检测相同；查询服务都没有返回有效国家和 IANA 时区时，节点仍然导入，出口 IP 记录只有 IP 和国家（`timezone` 为空，`provider` 为 `Cloudflare trace`），此时按该节点新建实例会返回 `regionNotice`。通过验证的节点还会经同一节点向 IPPure 问一次纯净度（4 秒以内），结果写入该节点的 `purity` 记录，字段见下一节；问不到不影响导入，只是没有这条记录。默认追加：免费节点源的 `updatedAt` 不变，原有节点和检测记录保留，节点库任何源里已有的地址不再验证；`replace:true` 在找到新节点后清空原有免费节点及其检测记录。停止或出错时保留已验证的节点；应用退出时任务中止，不再写入。snapshot 不含节点密码。公开列表下载走系统网络，与订阅下载的限制相同（仅公网地址、2 MB 上限）。
 
-## 节点纯净度（2026-12-02，当前源码未发布）
+## 节点纯净度（v0.2.26 起）
 
 `diagnostic-start` 的 `kind` 可取 `latency`、`ip`、`speed`、`purity`。`purity` 通过所选节点访问 IPPure（`https://my.ippure.com/v1/info`），IPPure 回答的是发起请求的地址，所以它看到的是节点的出口 IP。千面只转述它的结论，不自己计算。IPPure 没给出结论时（限流、超时或回答无效），经同一节点改问一次 ip-api.com（`http://ip-api.com/json/`，免费版只有 HTTP，每个出口 IP 每分钟 45 次）：它只判断机房（`hosting`）、代理（`proxy`）和手机网络（`mobile`），这时 `score`、`broadcast` 为 `null`，`residential` 表示「既不是机房也不是代理」，`provider` 为 `ip-api.com`。两家都没查到才算失败。获取免费节点时为了快，两家同时问，仍优先用 IPPure 的结论；这时筛选里的系数上限和「只要原生」只有 IPPure 的结论能满足。
 
