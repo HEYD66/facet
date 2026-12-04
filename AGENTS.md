@@ -15,6 +15,7 @@
 - 删除实例、修改网络/DNS、覆盖配置或批量操作前，先做只读盘点并保留可回滚点。
 - 代码修改后至少运行 `npm.cmd run check`、`npm.cmd run test:control-api` 和 `git diff --check`；未通过时不得声称完成。
 - 文件选择和原生确认框的自动化边界，以接手说明中的限制为准。
+- 过程记录只保存在本地，不得提交或推送到 GitHub：验收记录 `docs/VERIFICATION.md`、交付状态 `docs/UX-DELIVERY-STATUS.md`、指纹库说明 `docs/FINGERPRINT-CATALOG.md`、交接文档（`交接*.md`）以及 `docs/private/`，已列入 `.gitignore`。公开文档、发行说明和提交信息里也不写真机型号、本机路径、用户名、测试用的实例或节点、个人邮箱这类细节。
 
 ## 项目入口
 

@@ -42,7 +42,7 @@ v0.2.13 补充框架查询、标签/窗口、通知、下载、Cookie、书签�
 - CRX3/ZIP 仍待做。Electron API 限制、Dark Reader 历史功能失败保留，加载成功不代表可用。
 - 下方早期阻塞/旧布局/移除步骤属于历史，当前摘要优先。Windows恢复结果见“最终验收”。
 
-完整架构见 [项目手册](PROJECT.md)，阶段状态见 [交付状态](UX-DELIVERY-STATUS.md)。
+完整架构见 [项目手册](PROJECT.md)。
 
 ## 待做：CRX3 / ZIP 扩展导入
 

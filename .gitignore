@@ -9,3 +9,11 @@ release/
 /.local-dev/
 # Fingerprint catalog notes stay local.
 /docs/FINGERPRINT-CATALOG.md
+# Process records stay on the maintainer's machine and are never pushed:
+# verification records, delivery status, handoff notes and anything else
+# with real devices, local paths, instances or nodes used in testing.
+/docs/VERIFICATION.md
+/docs/UX-DELIVERY-STATUS.md
+/docs/private/
+交接*.md
+*-handoff*.md

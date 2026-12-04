@@ -141,4 +141,4 @@ git diff --check
 
 2026-10-13 实际检查：`npm.cmd run check` 通过 212 个脚本；`npm.cmd run test:control-api` 通过 1 项；`git diff --check` 通过；4 份文档的 11 个本地 Markdown 链接存在，当前文档不含真实订阅凭据。这些结果仅支持文档和基础回归，不代表指定代理或详细日志功能验收通过。
 
-相关入口：[README](../README.md)、[交付状态](UX-DELIVERY-STATUS.md)、[AI 接手说明](AI-CONTROL-HANDOFF.md)、[本地 API](CONTROL-API.md)。
+相关入口：[README](../README.md)、[AI 接手说明](AI-CONTROL-HANDOFF.md)、[本地 API](CONTROL-API.md)。

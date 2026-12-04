@@ -4,7 +4,7 @@
 
 [下载最新版](https://github.com/HEYD66/facet/releases/latest) · [版本记录](https://github.com/HEYD66/facet/releases) · [反馈问题](https://github.com/HEYD66/facet/issues)
 
-[完整项目文档](docs/README.md) · [项目总览与维护手册](docs/PROJECT.md) · [当前待做](docs/UX-DELIVERY-STATUS.md)
+[完整项目文档](docs/README.md) · [项目总览与维护手册](docs/PROJECT.md)
 
 > AI 或自动化工具接手本项目时，请先阅读根目录 [`AGENTS.md`](AGENTS.md)，再阅读 [`docs/AI-CONTROL-HANDOFF.md`](docs/AI-CONTROL-HANDOFF.md)。
 

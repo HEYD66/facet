@@ -39,6 +39,6 @@ Electron 网页事件不提供独立 DNS/TCP/TLS 阶段，只能提供失败事�
 
 入口：`runtime-output.cjs`、`network-trace.cjs`、`network-capture.cjs`、`diagnostic-bundle.cjs`。网络采集仅观察，不修改 DNS、代理、路由或请求。页面请求失败经各页面已有的内部 CDP（Network 域，响应缓冲上限 1 MB、单资源 256 KB）采集。**禁止在实例 Session 上注册任何 `session.webRequest` 监听（包括只读的 `onCompleted` / `onErrorOccurred`）**：只要存在监听，Electron 就绕过扩展请求代理，扩展 DNR 规则（拦截、跳转、改头）会全部静默失效；`tests/network-capture.test.cjs` 含源码守卫。扩展经调试器关闭 Network 或断开时，只停止向该扩展转发，诊断采集保持开启。停止实例和退出时移除本模块拥有的监听器。
 
-执行 `npm.cmd run test:diagnostics`、`npm.cmd run test:diagnostics-electron`，以及项目要求的 check、test:control-api、git diff --check。真实测试使用临时用户目录和本机故障服务器，保存框由受控目标路径适配，生产采集、IPC 和写盘均实际运行。详见 [验证记录](VERIFICATION.md)。
+执行 `npm.cmd run test:diagnostics`、`npm.cmd run test:diagnostics-electron`，以及项目要求的 check、test:control-api、git diff --check。真实测试使用临时用户目录和本机故障服务器，保存框由受控目标路径适配，生产采集、IPC 和写盘均实际运行。
 
 修复前检查点 `0dba664`。回滚优先 revert 最终修复提交并重新构建；先正常退出并备份实际用户数据目录中的两个日志文件。不要删除实例或网络配置来回滚日志。旧程序不会拥有新版采集能力。

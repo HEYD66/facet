@@ -14,8 +14,7 @@
 | 本机 API、CDP、Playwright | [控制 API](CONTROL-API.md) |
 | 在同一局域网的手机上使用实例（实验） | [手机访问](LAN-ACCESS.md) |
 | 内置 AI、DSH 与会话管理（v0.2.20） | [AI 助手](AI-AGENT.md) |
-| 构建、发布、测试证据和验收边界 | [验证记录与当前检查](VERIFICATION.md)、[项目手册](PROJECT.md) |
-| 当前待做与阶段进度 | [交付状态](UX-DELIVERY-STATUS.md) |
+| 构建、发布和验收边界 | [项目手册](PROJECT.md)（验收过程记录只保存在维护者本地） |
 | 日志采集、导出和排查 | [详细诊断](DIAGNOSTICS.md) |
 | 运行时安全更新、临时防护与验收边界 | [安全更新](RUNTIME-SECURITY.md) |
 | 订阅指定代理方案与历史诊断进度 | [专项方案](SUBSCRIPTION-NETWORK-DIAGNOSTICS.md) |
