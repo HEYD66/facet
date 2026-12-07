@@ -91,9 +91,12 @@ test('catalog adapts bare and JSON lists and marks TLS proxies from plain lists'
   assert.deepEqual(fromJson.map(catalog.signature).sort(), ['http|8.8.8.8|80', 'socks5|8.8.8.8|80']);
   assert.throws(() => catalog.candidatesFrom('<html>', json));
   const chosen = catalog.chooseSources(['plain']);
-  assert.equal(chosen.length, 16);
-  assert(catalog.catalog.filter(source => source.strong).every(source => chosen.includes(source)));
+  assert.equal(chosen.length, catalog.sourcesPerRun);
+  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'encrypted').every(source => chosen.includes(source)));
   assert(chosen.every(source => source.kind !== 'encrypted'));
+  const chosenEnc = catalog.chooseSources(['encrypted']);
+  assert.equal(chosenEnc.length, catalog.sourcesPerRun);
+  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'plain').every(source => chosenEnc.includes(source)));
   assert.equal(new Set(catalog.catalog.map(source => source.id)).size, catalog.catalog.length);
 });
 
@@ -185,7 +188,7 @@ test('a run downloads lists, verifies in batches, saves the target and records t
     await service.work;
     const state = service.snapshot();
     assert.deepEqual([state.running, state.stage, state.usable, state.result.imported, state.result.cancelled, state.result.error], [false, 'done', 5, 5, false, '']);
-    assert.equal(state.sources.length, 16);
+    assert.equal(state.sources.length, catalog.sourcesPerRun);
     assert(state.sources.every(source => source.state === 'ok'));
     assert(urls.some(url => url.includes('testingcf.jsdelivr.net')), 'falls back to the next mirror');
     assert(batches.length >= 2 && batches.every(size => size <= 4));
@@ -320,7 +323,7 @@ test('stopping keeps what was verified; failures are reported without saving', a
     offline.start({});
     await offline.work;
     assert.match(offline.snapshot().result.error, /全部下载失败/);
-    assert.equal(offline.snapshot().sources.filter(source => source.state === 'failed').length, 16);
+    assert.equal(offline.snapshot().sources.filter(source => source.state === 'failed').length, catalog.sourcesPerRun);
 
     const broken = new FreeNodes(t.controller, {fetchText: listServer(), verify: async () => { throw Error('Mihomo 启动超时 password=hunter2'); }});
     broken.start({});

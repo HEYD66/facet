@@ -43,12 +43,17 @@ const catalog = [
   {id: 'passionsu', kind: 'mixed', strong: true, name: 'passionsu-su', urls: github('passionsu-su/free-nodes', 'main', 'clash/all.yaml')},
   {id: 'shaoyou', kind: 'mixed', strong: true, name: 'shaoyouvip', urls: github('shaoyouvip/free', 'main', 'all.yaml')},
   {id: 'zhuhaiuk', kind: 'mixed', strong: true, name: 'zhuhaiuk', urls: github('zhuhaiuk/free-nodes', 'main', 'clash_config.yaml')},
+  {id: 'ermaozi', kind: 'mixed', strong: true, name: 'ermaozi', urls: github('ermaozi/get_subscribe', 'main', 'subscribe/reachable/clash.yml')},
+  {id: 'sakazxc', kind: 'encrypted', strong: true, name: 'free-vpn-sub', urls: github('sakazxc1400-creator/free-vpn-sub', 'data', 'output/clash.yaml')},
+  {id: 'huiwin', kind: 'encrypted', strong: true, name: 'NodeCollection', urls: github('huiwin/NodeCollection', 'main', 'output/merged/latest.clash.yaml')},
+  {id: 'zixf', kind: 'encrypted', strong: true, name: 'node-sub-zixf', urls: github('chenzhihan1751-cyber/node-sub-zixf', 'main', 'sub/base64.txt')},
+  {id: 'au1rxx', kind: 'encrypted', strong: true, name: 'Au1rxx', urls: github('Au1rxx/free-vpn-subscriptions', 'main', 'output/clash.yaml')},
+  {id: '4n0nymou3', kind: 'encrypted', strong: true, name: '4n0nymou3', urls: github('4n0nymou3/multi-proxy-config-fetcher', 'main', 'configs/clash_configs_secure.yaml')},
   {id: 'mrmarble-tls', kind: 'plain', strong: true, name: 'MrMarble TLS', urls: github('MrMarble/proxy-list', 'main', 'https.txt'), adapt: bare('https')},
-  {id: 'proxyslist', kind: 'plain', strong: true, name: '398001', urls: github('398001/ProxysList', 'main', 'http_working.txt')},
 
   {id: 'proxifly', kind: 'plain', name: 'proxifly', urls: github('proxifly/free-proxy-list', 'main', 'proxies/all/data.txt')},
   {id: 'monosans', kind: 'plain', name: 'monosans', urls: github('monosans/proxy-list', 'main', 'proxies/all.txt')},
-  {id: 'geonode', kind: 'plain', name: 'Geonode', urls: ['https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc'], adapt: jsonList()},
+  {id: 'geonode', kind: 'plain', name: 'Geonode', urls: ['https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc&protocols=https%2Csocks5&upTime=80'], adapt: jsonList()},
   {id: 'mrmarble', kind: 'plain', name: 'MrMarble', urls: github('MrMarble/proxy-list', 'main', 'http.txt'), adapt: bare('http')},
   {id: 'proxio', kind: 'plain', name: 'proxio-io', urls: github('proxio-io/proxy-list', 'main', 'https.txt'), adapt: bare('http')},
   {id: 'xyzs996', kind: 'plain', name: 'xyzs996', urls: github('xyzs996/free-proxy-health-list', 'main', 'http.txt'), adapt: bare('http')},
@@ -58,8 +63,6 @@ const catalog = [
   {id: 'cmahmud', kind: 'plain', name: 'cmahmud', urls: github('cmahmud/proxies', 'main', 'alive/http.txt'), adapt: bare('http')},
   {id: 'cmahmud-tls', kind: 'plain', name: 'cmahmud TLS', urls: github('cmahmud/proxies', 'main', 'alive/https.txt'), adapt: bare('https')},
   {id: 'cmahmud-socks5', kind: 'plain', name: 'cmahmud SOCKS5', urls: github('cmahmud/proxies', 'main', 'alive/socks5.txt'), adapt: bare('socks5')},
-  {id: 'shaikh', kind: 'plain', name: 'asifshaikhtsn', urls: github('asifshaikhtsn/shaikh', 'master', 'country/all_https.txt'), adapt: bare('http')},
-  {id: 'walla-cn', kind: 'plain', name: 'Walla CN', urls: github('asifshaikhtsn/Walla', 'main', 'country/CN/https.txt'), adapt: bare('http')},
   {id: '6yyn', kind: 'plain', name: '6yyn', urls: github('6yyn/free-proxy-list', 'main', 'https.txt'), adapt: bare('http')},
   {id: 'vmheaven', kind: 'plain', name: 'VMHeaven', urls: github('vmheaven/VMHeaven.io-Free-Proxy-List', 'main', 'verified/http.txt'), adapt: bare('http')},
   {id: 'proxmint', kind: 'plain', name: 'proxmint', urls: github('proxmint/free-proxy-list', 'main', 'proxies/http.txt'), adapt: bare('http')},
@@ -69,12 +72,32 @@ const catalog = [
   {id: 'anutmagang', kind: 'plain', name: 'anutmagang', urls: github('anutmagang/Free-HighQuality-Proxy-Socks', 'main', 'results/http.txt'), adapt: bare('http')},
   {id: 'proxypulse', kind: 'plain', name: 'Proxy-Pulse', urls: github('BlacKSnowDot0/Proxy-Pulse', 'main', 'http.txt'), adapt: bare('http')},
   {id: 'proxypulse-socks5', kind: 'plain', name: 'Proxy-Pulse SOCKS5', urls: github('BlacKSnowDot0/Proxy-Pulse', 'main', 'socks5.txt'), adapt: bare('socks5')},
-  {id: 'fmw86', kind: 'plain', name: 'fmw86', urls: github('fmw86/free-proxy-pool', 'main', 'http_alive.txt'), adapt: bare('http')},
   {id: 'pwnx0', kind: 'plain', name: 'pwnx0', urls: github('pwnx0/proxy', 'main', 'proxies/https.txt'), adapt: bare('http')},
   {id: 'litport', kind: 'plain', name: 'litportnet', urls: github('litportnet/free-proxy-list', 'main', 'proxies/http.txt'), adapt: bare('http')},
   {id: 'proxygenerator-tls', kind: 'plain', name: 'ProxyGenerator TLS', urls: github('proxygenerator1/ProxyGenerator', 'main', 'Stable/https.txt'), adapt: bare('https')},
+  {id: 'vpslab-http', kind: 'plain', name: 'VPSLab HTTP', urls: github('VPSLabCloud/VPSLab-Free-Proxy-List', 'main', 'http_all.txt'), adapt: bare('http')},
+  {id: 'vakhov-socks5', kind: 'plain', name: 'vakhov SOCKS5', urls: ['https://vakhov.github.io/fresh-proxy-list/socks5.txt'], adapt: bare('socks5')},
 
-  {id: 'ermaozi', kind: 'mixed', name: 'ermaozi', urls: github('ermaozi/get_subscribe', 'main', 'subscribe/clash.yml')},
+  {id: 'passcro', kind: 'mixed', name: 'passcro', urls: github('zhangkaiitugithub/passcro', 'main', 'meta.yaml')},
+  {id: 'bestclash', kind: 'encrypted', name: 'BestClash', urls: github('PuddinCat/BestClash', 'main', 'proxies.yaml')},
+  {id: 'awesome-vpn', kind: 'encrypted', name: 'awesome-vpn', urls: github('awesome-vpn/awesome-vpn', 'master', 'clash.yaml')},
+  {id: 'v2rayfree', kind: 'encrypted', name: 'v2rayfree', urls: github('free-nodes/v2rayfree', 'main', 'sub')},
+  {id: 'leilaomi', kind: 'mixed', name: 'LeilaoMi', urls: github('LeilaoMi/AutoMergePublicNodes-Optimized', 'main', 'output/verified.yaml')},
+  {id: 'roosterkid', kind: 'encrypted', name: 'OpenProxyList', urls: github('roosterkid/openproxylist', 'main', 'V2RAY_RAW.txt')},
+  {id: 'noahclanman', kind: 'encrypted', name: 'NoahClanman', urls: github('noahclanman/free-xray-gcp', 'main', 'output/top100.txt')},
+  {id: 'v2go', kind: 'encrypted', name: 'v2go', urls: github('Danialsamadi/v2go', 'main', 'AllConfigsSub.txt')},
+  {id: 'radarhub', kind: 'encrypted', name: 'radarhub', urls: ['https://radarhub.top/clash.yaml']},
+  {id: 'freeharbor', kind: 'encrypted', name: 'FreeHarbor', urls: github('Leechuihui/FreeHarbor', 'main', 'sub/verified.txt')},
+  {id: 'wuqb2i4f', kind: 'encrypted', name: 'xray-config-toolkit', urls: github('wuqb2i4f/xray-config-toolkit', 'main', 'output/base64/mix-uri')},
+  {id: 'wzmwayne', kind: 'encrypted', name: 'wzmwayne', urls: github('wzmwayne/proxy-node', 'main', 'output/aio/clash.yaml')},
+  {id: 'yy1588133', kind: 'mixed', name: 'yy1588133', urls: github('yy1588133/proxy-pool', 'main', 'clash.yaml')},
+  {id: 'barabama', kind: 'mixed', name: 'Barabama', urls: github('Barabama/FreeNodes', 'main', 'nodes/clashmeta.yaml')},
+  {id: 'aviamasters', kind: 'encrypted', name: 'aviamasters', urls: github('aviamastersgh/vpn-free-russia', 'main', 'verified_configs.txt')},
+  {id: 'pattn', kind: 'encrypted', name: 'PattN', urls: github('mani-moh/pattn', 'master', 'subs/verified.txt')},
+  {id: 'ovmvo', kind: 'mixed', name: 'ovmvo', urls: github('ovmvo/FreeSub', 'main', 'sub/permanent/mihomo.yaml')},
+  {id: 'rtwo2', kind: 'encrypted', name: 'FastNodes', urls: github('rtwo2/FastNodes', 'outputs', 'sub/verified.txt')},
+  {id: 'openray', kind: 'mixed', name: 'OpenRay', urls: github('sakha1370/OpenRay', 'main', 'output/all_valid_proxies.txt')},
+  {id: 'mehrtat', kind: 'encrypted', name: 'mehrtat VLESS', urls: github('mehrtat/vless-collector', 'main', 'vless.txt')},
   {id: 'cbusifabcap', kind: 'mixed', name: 'cbusifabcap', urls: github('cbusifabcap/daily_free_vpn', 'main', 'sub/mihomo.yml')},
   {id: 'xcai413', kind: 'mixed', name: 'xcai413', urls: github('xcai413/fanqiang-navigation', 'master', 'free/proxies.yaml')},
   {id: 'nomorewalls', kind: 'encrypted', name: 'NoMoreWalls', urls: github('peasoft/NoMoreWalls', 'master', 'list.yml')},
@@ -83,10 +106,10 @@ const catalog = [
   {id: 'nirevil', kind: 'encrypted', name: 'NiREvil WARP', urls: github('NiREvil/vless', 'main', 'sub/clash-meta.yml')},
   {id: 'use4free', kind: 'encrypted', name: 'Use4Free', urls: github('Use4Free/VMesslinks', 'main', 'links/vmess')},
   {id: 'lza6', kind: 'encrypted', name: 'lza6', urls: github('lza6/FastVPN-Astro-ProxyPool', 'master', 'ss_links.txt')},
-  {id: 'gxyandy', kind: 'encrypted', name: 'gxyandy', urls: github('gxyandy/FreeProxiesSubscribeForClash', 'main', 'tosslk/tosslk')}
+  {id: 'gxyandy', kind: 'encrypted', name: 'gxyandy', urls: github('gxyandy/FreeProxiesSubscribeForClash', 'main', 'abshare/abshare')}
 ];
 const KINDS = ['plain', 'encrypted'];
-const sourcesPerRun = 16;
+const sourcesPerRun = 22;
 
 function shuffle(items, random = Math.random) {
   for (let index = items.length - 1; index > 0; index--) {
@@ -152,4 +175,4 @@ function pickCandidates(lists, sources, kinds, limit, known = [], random = Math.
   return picks;
 }
 
-module.exports = {catalog, KINDS, chooseSources, candidatesFrom, pickCandidates, kindOf, signature, shuffle};
+module.exports = {catalog, KINDS, sourcesPerRun, chooseSources, candidatesFrom, pickCandidates, kindOf, signature, shuffle};
