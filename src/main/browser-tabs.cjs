@@ -6,10 +6,13 @@ const PAGE_FIELDS=['url','title','pageState','lastLoadedAt','error','loadFailed'
 function focusAddress(c,id){if(!c.window.isDestroyed()){c.window.webContents.focus();c.window.webContents.send('core:focus-address',{id});}}
 function current(r,tab){return r.activeTabId===tab.id;}
 function sync(r,tab){if(current(r,tab)){for(const key of PAGE_FIELDS)r[key]=tab[key];r.native=tab.native||r.native;}}
-function saved(r){return {activeId:r.activeTabId,items:[...r.tabs.values()].map(tab=>({id:tab.id,url:tab.url}))};}
+function isExtensionURL(url,extensionId){if(!extensionId||typeof url!=='string')return false;try{const u=new URL(url);return u.protocol==='chrome-extension:'&&u.hostname===extensionId;}catch{return false;}}
+function allowedTabURL(tab,value){if(isExtensionURL(value,tab?.extensionId))return new URL(value).href;return tabURL(value);}
+function saved(r){const items=[...r.tabs.values()].filter(tab=>tab.url==='about:blank'||/^https?:/i.test(tab.url)).map(tab=>({id:tab.id,url:tab.url}));if(!items.length)return null;const activeId=items.some(x=>x.id===r.activeTabId)?r.activeTabId:items[items.length-1].id;return {activeId,items};}
 function persist(c,id,r){
  if(c.runtimes.get(id)!==r||r.tabsClosing||!r.tabs?.size)return;
- const browserTabs=saved(r),x=c.store.get(id),active=r.tabs.get(r.activeTabId),patch={browserTabs};
+ const browserTabs=saved(r);if(!browserTabs)return;
+ const x=c.store.get(id),active=r.tabs.get(r.activeTabId),patch={browserTabs};
  if(/^https?:/i.test(active?.url||''))patch.url=active.url;
  if(JSON.stringify(x.browserTabs)!==JSON.stringify(browserTabs)||patch.url&&patch.url!==x.url)c.store.update(id,patch);
 }
@@ -34,7 +37,7 @@ async function loadPage(c,id,r,tab){
  // the current policy after commit; explicit grid saver throttling still wins.
  const resumeRendering=()=>{if(alive())require('./background-rendering.cjs').resume(wc);};
  wc.on('dom-ready',resumeRendering);wc.on('did-finish-load',resumeRendering);
- const changed=()=>{if(!alive())return;const url=wc.getURL();if(url==='about:blank'||/^https?:/i.test(url))tab.url=url;tab.title=wc.getTitle();sync(r,tab);c.emitSoon();};
+ const changed=()=>{if(!alive())return;const url=wc.getURL();if(url==='about:blank'||/^https?:/i.test(url)||isExtensionURL(url,tab.extensionId))tab.url=url;tab.title=wc.getTitle()||tab.fallbackTitle||'';sync(r,tab);c.emitSoon();};
  // 新建标签页首次加载默认页时，Chromium 提交跨进程导航会自动把原生焦点抢给网页视图；
  // 在用户实际点击网页或主动跳转之前，把焦点还回控制窗口，避免打断地址栏输入或掉进网页搜索框。
  const restoreAddressFocus=()=>{if(tab.keepAddressFocus&&alive()&&current(r,tab)&&c.activeId===id&&!c.grid&&!c.window.isDestroyed()&&c.window.isFocused()&&wc.isFocused())c.window.webContents.focus();};
@@ -59,7 +62,7 @@ async function loadPage(c,id,r,tab){
   setImmediate(()=>c.newTab(id,{url:checked,active:disposition!=='background-tab'}).catch(error=>c.log(id,error.message,'WARN')));return {action:'deny'};
  });
  wc.on('did-create-window',(win,details)=>c.adoptPopup(id,r,x,win,details));
- const guard=(event,url)=>{try{tabURL(url);}catch{event.preventDefault();}};wc.on('will-navigate',guard);wc.on('will-redirect',guard);
+ const guard=(event,url)=>{try{allowedTabURL(tab,url);}catch{event.preventDefault();}};wc.on('will-navigate',guard);wc.on('will-redirect',guard);
  wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',navigated);wc.on('page-title-updated',changed);wc.on('did-stop-loading',changed);
  wc.on('did-start-navigation',(_event,_url,inPlace,main)=>{if(main&&!inPlace)tab.loadFailed=false;});
  wc.on('did-start-loading',()=>{if(!alive())return;tab.pageState='加载中';sync(r,tab);c.emitSoon();});
@@ -113,6 +116,21 @@ async function create(c,id,{url=require('./browser-tabs-state.cjs').NEW_TAB_URL,
  try{await loadPage(c,id,r,tab);if(active)show(c,id,r,tab,{focus:keepAddress?'address':'page'});else persist(c,id,r);navigatePage(c,id,r,tab);c.emit();return {tabId:tab.id,webContentsId:tab.view.webContents.id};}
  catch(error){r.tabs.delete(tab.id);throw error;}
 }
+async function openExtensionTab(c,id,{url,extensionId,title=''}={}){
+ const r=runtime(c,id);if(!isExtensionURL(url,extensionId))throw Error('扩展页面地址无效');
+ const target=new URL(url).href;
+ for(const existing of r.tabs.values()){
+  const currentURL=existing.view&&!existing.view.webContents.isDestroyed()?existing.view.webContents.getURL():existing.url;
+  if(existing.extensionId===extensionId&&(existing.url===target||currentURL===target)){
+   await activate(c,id,existing.id);
+   return {tabId:existing.id,webContentsId:existing.view?.webContents?.id||null,reused:true};
+  }
+ }
+ if(r.tabs.size>=MAX_TABS)throw Error('每个实例最多打开 32 个网页标签');
+ const tab={id:crypto.randomUUID(),url:target,extensionId,title:title||'',fallbackTitle:title||'',pageState:'准备加载',error:'',view:null,keepAddressFocus:false};r.tabs.set(tab.id,tab);
+ try{await loadPage(c,id,r,tab);show(c,id,r,tab,{focus:'page'});navigatePage(c,id,r,tab);c.emit();return {tabId:tab.id,webContentsId:tab.view.webContents.id,reused:false};}
+ catch(error){r.tabs.delete(tab.id);throw error;}
+}
 async function activate(c,id,tabId){const r=runtime(c,id),tab=r.tabs.get(tabId);if(!tab)throw Error('网页标签不存在或不属于此实例');await loadPage(c,id,r,tab);show(c,id,r,tab);navigatePage(c,id,r,tab);c.emit();return {tabId:tab.id};}
 async function close(c,id,tabId){
  const r=runtime(c,id),tab=r.tabs.get(tabId);if(!tab)throw Error('网页标签不存在或不属于此实例');
@@ -127,4 +145,4 @@ function stopPages(c,r){
  for(const tab of pages){clearTimeout(tab.backgroundViewportTimer);const view=tab.view;if(!view)continue;const wc=view.webContents;try{(view===r.view&&r.gridParent?r.gridParent:c.window.contentView).removeChildView(view);}catch{}if(!wc.isDestroyed()){r.closingViews.push(wc);wc.stop();wc.close({waitForBeforeUnload:false});}tab.view=null;}
  r.closingView=r.closingViews[0]||null;r.view=null;r.gridParent=null;r.gridBounds=null;
 }
-module.exports={initialize,navigatePage,snapshot,create,activate,close,stopPages,persist};
+module.exports={initialize,navigatePage,snapshot,create,openExtensionTab,activate,close,stopPages,persist};

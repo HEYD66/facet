@@ -43,7 +43,7 @@ function invoke(event,method,args){
  if(args.length>2)throw Error('扩展请求参数无效');
  if(!host.compat?.has({id,manifest},'contextMenus'))throw Error('扩展未声明contextMenus权限');
  let entry=host.menus.get(id);if(!entry){entry={items:new Map(),worker,wc};host.menus.set(id,entry);}entry.worker=worker||entry.worker;entry.wc=wc||entry.wc;
- if(method==='menu-create'){const row=properties(args[0]);if(row.id===undefined)throw Error('缺少菜单标识');if(entry.items.size>=100)throw Error('扩展菜单数量超限');if(entry.items.has(String(row.id)))throw Error('菜单标识已存在');if(row.parentId!==undefined&&!entry.items.has(String(row.parentId)))throw Error('父菜单不存在');entry.items.set(String(row.id),row);return row.id;}
+ if(method==='menu-create'){const row=properties(args[0]);if(row.id===undefined)throw Error('缺少菜单标识');const key=String(row.id);if(!entry.items.has(key)&&entry.items.size>=100)throw Error('扩展菜单数量超限');if(row.parentId!==undefined&&!entry.items.has(String(row.parentId)))throw Error('父菜单不存在');entry.items.set(key,row);return row.id;}
  if(method==='menu-update'){const key=String(args[0]),old=entry.items.get(key);if(!old)throw Error('菜单不存在');const changes=properties(args[1]);if(changes.id!==undefined||changes.parentId!==undefined)throw Error('不支持更改菜单标识或层级');entry.items.set(key,{...old,...changes});return;}
  if(method==='menu-remove'){const key=String(args[0]);if(!entry.items.has(key))throw Error('菜单不存在');const remove=k=>{for(const [child,row]of entry.items)if(String(row.parentId)===k)remove(child);entry.items.delete(k);};remove(key);return;}
  if(method==='menu-clear'){entry.items.clear();return;}

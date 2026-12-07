@@ -69,9 +69,9 @@ function installIPC(window,controller){
     case 'extension-default-set':return {ok:true,value:await controller.queue('extensions',()=>{if(controller.disposing)throw Error('应用正在退出');const result=controller.extensions.catalog.setDefaultEnabled(message.extensionId,message.enabled);controller.emit();return result;})};
     case 'extension-configure':if(message.confirmed!==true)throw Error('请确认更改目标实例的扩展；运行中的实例会重启，未保存的网页输入可能丢失');return {ok:true,value:await controller.queue('extensions',()=>controller.extensions.configure(id,message.extensionId,message.enabled))};
     case 'extension-remove':if(message.confirmed!==true)throw Error('请确认移除扩展');return {ok:true,value:await controller.queue('extensions',()=>require('./extension-remove.cjs').removeExtension(controller,message.extensionId,message.instanceIds))};
-    case 'extension-action':{const r=controller.runtimes.get(id),ext=r?.loadedExtensions?.get(message.extensionId),compat=r?.extensionHost?.compat;if(!ext||!compat)throw Error('请先启用扩展并启动实例');const ctx=compat.endpoints.get(ext.id);if(!ctx)throw Error('扩展后台尚未就绪');await compat.actionClick(ctx);break;}
+    case 'extension-action':{const r=controller.runtimes.get(id),ext=r?.loadedExtensions?.get(message.extensionId),compat=r?.extensionHost?.compat;if(!ext||!compat)throw Error('请先启用扩展并启动实例');const ctx=compat.endpoints.get(ext.id);if(!ctx)throw Error('扩展后台尚未就绪');await compat.actionClick(ctx,{anchor:message.anchor,bgColor:message.bgColor});break;}
     case 'extension-side-panel-close':controller.runtimes.get(id)?.extensionHost?.compat?.closePanel();break;
-    case 'extension-open':await controller.queue(id,()=>controller.extensions.open(id,message.extensionId,message.kind));break;
+    case 'extension-open':return {ok:true,value:await controller.queue(id,()=>controller.extensions.open(id,message.extensionId,message.kind,{anchor:message.anchor,bgColor:message.bgColor,inTab:message.inTab===true}))};
     case 'snapshot':return {ok:true,value:controller.snapshot()};
     case 'control-status':return {ok:true,value:controller.controlApi?.uiSnapshot()||{enabled:false,running:false,apiPort:null,cdpPort:null,token:null,restartRequired:false}};
     case 'control-save':{
@@ -173,7 +173,7 @@ function installIPC(window,controller){
     case 'app-metrics':return {ok:true,value:await require('./app-metrics.cjs').appMetrics(controller)};
     case 'window-chrome':{const hex=/^#[0-9a-f]{6}$/i;if(!hex.test(message.color)||!hex.test(message.symbolColor))throw Error('标题栏颜色无效');if(typeof window.setTitleBarOverlay!=='function')return {ok:true,value:false};try{window.setTitleBarOverlay({color:message.color,symbolColor:message.symbolColor,height:32});return {ok:true,value:true};}catch{return {ok:true,value:false};}}
     case 'layout':controller.layout(id,message.bounds);break;
-    case 'overlay-show':return {ok:true,value:await overlay.show(message)};
+    case 'overlay-show':controller.extensions?.closeAnchoredPopup('overlay');return {ok:true,value:await overlay.show(message)};
     case 'overlay-hide':overlay.hide('request');return {ok:true};
     case 'browser-snapshot':return {ok:true,value:await controller.capturePageFrame(id)};
     case 'start':await controller.start(id,{expectedGroupId:message.expectedGroupId});break;

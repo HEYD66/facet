@@ -16,7 +16,7 @@ function render(){
   $('advanced').disabled=$('original').disabled=!enabled||busy;
 }
 const page=(action,data)=>api.tabs.sendMessage(tabId,{action,...(data?{data}:{})});
-async function ready(fn){const end=Date.now()+10000;let last;while(Date.now()<end){try{return await fn();}catch(e){last=e;await new Promise(r=>setTimeout(r,150));}}throw last||Error('翻译引擎尚未就绪，请稍后重试');}
+async function ready(fn,valid){const end=Date.now()+10000;let last;while(Date.now()<end){try{const value=await fn();if(!valid||valid(value))return value;last=Error('翻译引擎正在启动，请稍候重试');}catch(e){last=e;}await new Promise(r=>setTimeout(r,150));}throw last||Error('翻译引擎尚未就绪，请稍后重试');}
 async function resolveActiveTab(){
   try{const tabs=await api.tabs.query({active:true,currentWindow:true});return tabs[0]?.id||null;}catch{return null;}
 }
@@ -28,7 +28,7 @@ async function refresh(){
     try{detected=await page('getPageLanguage');}catch{}
   }
   if(!tabId){status('此页面无法翻译');render();return;}
-  const state=await page('getPageTranslateState');translated=state.isTranslated;render();
+  const state=await page('getPageTranslateState');if(!state||!state.counters)return;translated=!!state.isTranslated;render();
   const c=state.counters;
   if(c.pending)status('正在翻译…');
   else if(c.rejected)status('部分内容翻译失败，可恢复后重试',true);
@@ -43,14 +43,14 @@ async function action(fn){busy=true;render();try{await fn();}catch(e){status(e.m
 async function init(){
   prefs=await api.storage.local.get(keys);enabled=prefs.facetTranslationEnabled!==false;
   const tabs=await api.tabs.query({active:true,currentWindow:true});tabId=tabs[0]?.id;
-  const config=await ready(()=>api.runtime.sendMessage({action:'getConfig'}));
-  features=await ready(()=>api.runtime.sendMessage({action:'getTranslatorFeatures'}));
+  const config=await ready(()=>api.runtime.sendMessage({action:'getConfig'}),v=>v&&typeof v==='object');
+  features=await ready(()=>api.runtime.sendMessage({action:'getTranslatorFeatures'}),v=>v&&Array.isArray(v.supportedLanguages)&&v.supportedLanguages.length>0);
   for(const id of ['from','to']){
     const values=features.supportedLanguages.filter(x=>x!=='auto').sort((a,b)=>name(a).localeCompare(name(b),'zh-CN'));
     $(id).replaceChildren();if(id==='from'&&features.isSupportAutodetect)$(id).add(new Option('自动检测','auto'));
     for(const code of values)$(id).add(new Option(name(code),code));
   }
-  $('to').value=features.supportedLanguages.includes(prefs.facetSimpleTarget)?prefs.facetSimpleTarget:config.language;
+  $('to').value=features.supportedLanguages.includes(prefs.facetSimpleTarget)?prefs.facetSimpleTarget:(config.language||'zh');
   if(!$('to').value)$('to').selectedIndex=0;
   if(enabled&&tabId){await connect();$('from').value=prefs.facetSimpleSource||'auto';if(!$('from').value)$('from').value=detected||features.supportedLanguages[0];}
   else status(enabled?'此页面无法翻译':'已暂停页面及划词翻译');

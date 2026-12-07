@@ -150,8 +150,27 @@ document.addEventListener('click',async e=>{
   if(info.error){toast(`「${row.name}」加载失败：${info.error}`);return;}
   if(!info.loaded||targetInstance.status!=='running'){toast(`请先启动「${targetInstance.name}」，扩展会随实例加载`);return;}
   if(!kind){toast(`「${row.name}」没有面板或设置页，已在网页中自动运行`);return;}
+  let anchor,bgColor;
+  if((kind==='popup'||kind==='action')&&view==='browser'){
+   const anchorEl=(b.classList.contains('ext-tool')&&!b.hidden?b:null)
+    ||document.querySelector(`.ext-tool[data-extension="open"][data-extension-id="${CSS.escape(row.id)}"][data-instance-id="${CSS.escape(targetInstance.id)}"]`)
+    ||document.querySelector('.ext-puzzle');
+   const rect=anchorEl?.getBoundingClientRect?.();
+   if(rect&&rect.width>0&&rect.height>0){
+    anchor={right:Math.round(rect.right),bottom:Math.round(rect.bottom)};
+    bgColor=document.documentElement.dataset.theme==='light'?'#ffffff':'#22211f';
+   }
+  }
   closeExtensionMenu();
-  try{await request(kind==='action'?'extension-action':'extension-open',{id:targetInstance.id,extensionId:row.id,kind});}catch(err){toast(err.message);}
+  const inTab=kind==='options';
+  try{
+   await request(kind==='action'?'extension-action':'extension-open',{id:targetInstance.id,extensionId:row.id,kind,...(anchor?{anchor,bgColor}:{}),...(inTab?{inTab:true}:{})});
+   if(inTab&&(view!=='browser'||activeId!==targetInstance.id)){
+    activeId=targetInstance.id;view='browser';
+    await request('activate',{id:targetInstance.id});
+    state=await request('snapshot');render(true);
+   }
+  }catch(err){toast(err.message);}
   return;
  }
  if(action==='confirm'&&b.dataset.mode==='apply'&&row){

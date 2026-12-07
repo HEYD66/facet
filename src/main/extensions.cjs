@@ -1,11 +1,11 @@
 'use strict';
-const {BrowserWindow,screen}=require('electron');const fs=require('node:fs'),path=require('node:path');
+const {BrowserWindow,screen,nativeTheme}=require('electron');const fs=require('node:fs'),path=require('node:path');
 const {ExtensionCatalog,extensionIcon,missingFiles,incompleteMessage}=require('./extension-catalog.cjs');
 // Chromium's load error without its absolute package path (it repeats the user profile folder).
 function loadReason(message){return require('./workspace.cjs').redact(String(message||'').replace(/^Loading extension at .*? failed with:\s*/s,'').replace(/[A-Za-z]:\\[^\s'"“”]+/g,'[路径]')).slice(0,300)||'未知错误';}
-const {extensionWindowOptions,attachPopupSizing}=require('./extension-popup.cjs');
+const {extensionWindowOptions,sanitizeAnchor,attachPopupSizing}=require('./extension-popup.cjs');
 class InstanceExtensions{
- constructor(controller,dir){this.c=controller;this.catalog=new ExtensionCatalog(dir);this.icons=new Map();this.descriptions=new Map();this.missing=new Map();this.windowKinds=new WeakMap();}
+ constructor(controller,dir){this.c=controller;this.catalog=new ExtensionCatalog(dir);this.icons=new Map();this.descriptions=new Map();this.missing=new Map();this.windowKinds=new WeakMap();this.anchoredPopup=null;this.lastAnchoredClosed=null;}
  forget(key){this.icons.delete(key);this.descriptions.delete(key);this.missing.delete(key);}
  // Manifest-referenced files absent from the stored package (packages imported before the import check).
  incomplete(key){if(!this.missing.has(key)){let value=[];try{value=missingFiles(this.catalog.folder(key));}catch{}this.missing.set(key,value);}return this.missing.get(key);}
@@ -19,7 +19,16 @@ class InstanceExtensions{
      let name='';try{name=this.catalog.get(key).name;}catch{}this.missing.delete(key);const missing=this.incomplete(key);
      const reason=missing.length?'文件不完整，缺少 '+missing.length+' 个清单引用的文件（'+missing.slice(0,3).join('、')+(missing.length>3?' 等':'')+'）':loadReason(e.message);
      r.extensionErrors[key]='加载失败：'+reason;this.unload(r);throw Error('扩展加载失败：'+(name?'「'+name+'」':'')+reason+'。请在扩展中心停用它，或导入完整版本后再启动');}}await this.applyStaticRulesets(r,id);await r.extensionHost?.compat?.userScripts?.syncAllDocumentStart();}
- unload(r){r.extensionHost?.close();r.extensionHost=null;for(const w of r.extensionWindows||[]){if(!w.isDestroyed())w.destroy();}r.extensionWindows?.clear();for(const e of r.loadedExtensions?.values()||[]){try{r.session.extensions.removeExtension(e.id);}catch(error){r.extensionUnloadError=error.message;return;}}r.loadedExtensions?.clear();}
+ closeAnchoredPopup(reason='request'){
+  const entry=this.anchoredPopup;if(!entry)return false;
+  this.anchoredPopup=null;
+  this.lastAnchoredClosed={id:entry.id,key:entry.key,at:Date.now(),reason};
+  try{entry.cleanup?.();}catch{}
+  if(entry.win&&!entry.win.isDestroyed()){try{entry.win.destroy();}catch{}}
+  if(reason==='escape'&&this.c?.window&&!this.c.window.isDestroyed()){try{this.c.window.focus();}catch{}}
+  return true;
+ }
+ unload(r){if(this.anchoredPopup?.runtime===r)this.closeAnchoredPopup('unload');r.extensionHost?.close();r.extensionHost=null;for(const w of r.extensionWindows||[]){if(!w.isDestroyed())w.destroy();}r.extensionWindows?.clear();for(const e of r.loadedExtensions?.values()||[]){try{r.session.extensions.removeExtension(e.id);}catch(error){r.extensionUnloadError=error.message;return;}}r.loadedExtensions?.clear();}
  // Chrome enables manifest-default static DNR rulesets on install/update; Electron does not. Never blocks the start.
  async applyStaticRulesets(r,id){const items=[...r.loadedExtensions].map(([key,extension])=>{const row=this.catalog.get(key);return {key,extension,fingerprint:row.sha256||row.updatedAt||row.importedAt||row.version};});if(!items.some(x=>x.extension?.manifest?.declarative_net_request))return;const {redact}=require('./workspace.cjs');try{for(const x of await require('./extension-dnr-rulesets.cjs').applyDefaultRulesets(r.session,items)){const name=this.catalog.get(x.key).name;if(!x.ok)this.c.log(id,'扩展静态拦截规则未能启用（'+name+'）：'+redact(x.error)+'；下次启动时重试');else if(x.value?.enabled?.length)this.c.log(id,'已按扩展清单启用静态拦截规则（'+name+'）：'+x.value.enabled.join('、'));}}catch(e){this.c.log(id,'扩展静态拦截规则检查失败：'+redact(e.message));}}
  async configure(id,key,enabled){return this.c.queue(id,async()=>{
@@ -38,16 +47,46 @@ class InstanceExtensions{
   }catch(e){const error=require('./workspace.cjs').redact(e.message);result.restartFailed.push({id,name:instance.name,error});this.c.log(id,'扩展选择更改后恢复运行失败：'+error,'ERROR');}}
   this.c.emit();if(saveError)throw Error('扩展选择未保存：'+require('./workspace.cjs').redact(saveError.message)+(result.restarted.length?'；已按原配置恢复运行':result.restartFailed.length?'；恢复运行失败：'+result.restartFailed[0].error:''));return result;
  });}
- async open(id,key,kind){if(!['popup','options'].includes(kind))throw Error('无效的扩展界面');const r=this.c.runtimes.get(id),loaded=r?.loadedExtensions?.get(key),entry=kind==='popup'?(r?.extensionHost?.compat?.state.data.action[loaded?.id+':'+r?.view?.webContents?.id]?.popup??r?.extensionHost?.compat?.state.data.action[loaded?.id]?.popup??this.catalog.get(key).entries[kind]):this.catalog.get(key).entries[kind];if(!r||r.status!=='running'||!loaded)throw Error('请先启用扩展并启动对应实例');if(!entry)throw Error('此扩展未声明该界面');
- r.extensionHost.compat.tabs.focusedId=r.view.webContents.id;r.extensionHost.compat.grantActive({id:loaded.id,manifest:loaded.manifest});const url=new URL(entry,'chrome-extension://'+loaded.id+'/').href;
- r.extensionWindows??=new Set();for(const w of r.extensionWindows){if(!w.isDestroyed()&&w.webContents.getURL()===url&&this.windowKinds.get(w)===kind){w.focus();return;}}
- if(r.extensionWindows.size>=4)throw Error('请先关闭已有扩展窗口（最多4个）');
- const win=new BrowserWindow({parent:this.c.window,...extensionWindowOptions(kind),show:false,title:this.catalog.get(key).name+' · '+this.c.store.get(id).name,autoHideMenuBar:true,webPreferences:{session:r.session,preload:path.join(__dirname,'extension-target-preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,webSecurity:true,enablePreferredSizeMode:kind==='popup'}});require('./extension-target.cjs').bindExtensionTarget(win,r,key,loaded.id);this.windowKinds.set(win,kind);const sizing=kind==='popup'?attachPopupSizing(win,screen,{host:this.c.window}):null;r.extensionWindows.add(win);
+ async open(id,key,kind,options={}){if(!['popup','options'].includes(kind))throw Error('无效的扩展界面');const r=this.c.runtimes.get(id),loaded=r?.loadedExtensions?.get(key),entry=kind==='popup'?(r?.extensionHost?.compat?.state.data.action[loaded?.id+':'+r?.view?.webContents?.id]?.popup??r?.extensionHost?.compat?.state.data.action[loaded?.id]?.popup??this.catalog.get(key).entries[kind]):this.catalog.get(key).entries[kind];if(!r||r.status!=='running'||!loaded)throw Error('请先启用扩展并启动对应实例');if(!entry)throw Error('此扩展未声明该界面');
+ if(r.extensionHost?.compat&&r.view?.webContents){r.extensionHost.compat.tabs.focusedId=r.view.webContents.id;r.extensionHost.compat.grantActive({id:loaded.id,manifest:loaded.manifest});}const url=new URL(entry,'chrome-extension://'+loaded.id+'/').href;
+ if(kind==='options'&&options?.inTab&&r.tabs){
+  this.closeAnchoredPopup('context-change');
+  return require('./browser-tabs.cjs').openExtensionTab(this.c,id,{url,extensionId:loaded.id,title:this.catalog.get(key).name+' · 设置'});
+ }
+ const anchor=kind==='popup'?sanitizeAnchor(options?.anchor):null;
+ r.extensionWindows??=new Set();
+ if(anchor){
+  if(this.anchoredPopup&&!this.anchoredPopup.win.isDestroyed()){
+   const same=this.anchoredPopup.id===id&&this.anchoredPopup.key===key&&this.anchoredPopup.url===url;
+   this.closeAnchoredPopup('toggle');
+   if(same)return;
+  }
+  if(this.lastAnchoredClosed?.reason==='blur'&&this.lastAnchoredClosed.id===id&&this.lastAnchoredClosed.key===key&&Date.now()-this.lastAnchoredClosed.at<350){
+   this.lastAnchoredClosed=null;return;
+  }
+  try{this.c.overlay?.hide('request');}catch{}
+ }else{
+  for(const w of r.extensionWindows){if(this.anchoredPopup?.win===w)continue;if(!w.isDestroyed()&&w.webContents.getURL()===url&&this.windowKinds.get(w)===kind){w.focus();return;}}
+  if(r.extensionWindows.size>=4)throw Error('请先关闭已有扩展窗口（最多4个）');
+ }
+ const bgColor=anchor?(/^#[0-9a-f]{6}$/i.test(String(options?.bgColor||''))?String(options.bgColor):(nativeTheme.shouldUseDarkColors?'#22211f':'#ffffff')):undefined;
+ const win=new BrowserWindow({parent:this.c.window,...extensionWindowOptions(kind,{anchored:!!anchor}),...(bgColor?{backgroundColor:bgColor}:{}),show:false,title:this.catalog.get(key).name+' · '+this.c.store.get(id).name,autoHideMenuBar:true,webPreferences:{session:r.session,preload:path.join(__dirname,'extension-target-preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,webSecurity:true,enablePreferredSizeMode:kind==='popup'}});require('./extension-target.cjs').bindExtensionTarget(win,r,key,loaded.id);this.windowKinds.set(win,kind);const sizing=kind==='popup'?attachPopupSizing(win,screen,{host:this.c.window,anchor}):null;r.extensionWindows.add(win);
+ let cleanupAnchor=null;
+ if(anchor){
+  const host=this.c.window;
+  const hostEvents=['move','resize','minimize','hide'];
+  const onHostChange=()=>{if(this.anchoredPopup?.win===win)this.closeAnchoredPopup('host-change');};
+  cleanupAnchor=()=>{if(host&&!host.isDestroyed())for(const ev of hostEvents)host.removeListener(ev,onHostChange);};
+  if(host&&!host.isDestroyed())for(const ev of hostEvents)host.on(ev,onHostChange);
+  this.anchoredPopup={win,id,key,url,runtime:r,cleanup:cleanupAnchor};
+  win.on('blur',()=>{setTimeout(()=>{if(this.anchoredPopup?.win===win&&!win.isDestroyed()&&!win.isFocused())this.closeAnchoredPopup('blur');},0);});
+  win.webContents.on('before-input-event',(event,input)=>{if(input.type==='keyDown'&&input.key==='Escape'){event.preventDefault();this.closeAnchoredPopup('escape');}});
+ }
  // A panel can cover/defocus the page. Keep its IntersectionObserver and rendering alive
  // while the extension is operating; closing the last panel restores the chosen mode.
  const page=r.view?.webContents;if(page){if(r.extensionPanelThrottle===undefined)r.extensionPanelThrottle=page.getBackgroundThrottling();require('./background-rendering.cjs').setThrottling(r,false);}
- win.on('closed',()=>{r.extensionWindows.delete(win);if(!r.extensionWindows.size&&r.extensionPanelThrottle!==undefined){require('./background-rendering.cjs').setThrottling(r,this.c.grid?this.c.grid.mode!=='live':r.extensionPanelThrottle);delete r.extensionPanelThrottle;}});
+ win.on('closed',()=>{if(cleanupAnchor)try{cleanupAnchor();}catch{}if(this.anchoredPopup?.win===win)this.anchoredPopup=null;r.extensionWindows.delete(win);if(!r.extensionWindows.size&&r.extensionPanelThrottle!==undefined){require('./background-rendering.cjs').setThrottling(r,this.c.grid?this.c.grid.mode!=='live':r.extensionPanelThrottle);delete r.extensionPanelThrottle;}});
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));const guard=(event,target)=>{if(!target.startsWith('chrome-extension://'+loaded.id+'/'))event.preventDefault();};win.webContents.on('will-navigate',guard);win.webContents.on('will-redirect',guard);
- try{await win.loadURL(url);if(sizing)await sizing.ready;if(!win.isDestroyed()&&r.status==='running')win.show();}catch{if(!win.isDestroyed())win.destroy();throw Error('扩展界面未能打开；请检查扩展兼容性');}}
+ try{await win.loadURL(url);if(sizing)await sizing.ready;if(!win.isDestroyed()&&r.status==='running'&&(!anchor||this.anchoredPopup?.win===win))win.show();}catch{if(this.anchoredPopup?.win===win)this.closeAnchoredPopup('error');else if(!win.isDestroyed())win.destroy();throw Error('扩展界面未能打开；请检查扩展兼容性');}}
 }
 module.exports={InstanceExtensions};

@@ -16,7 +16,13 @@ const validSize = value => value && positive(value.width) && positive(value.heig
 const validArea = value => validSize(value) && Number.isFinite(value.x) && Number.isFinite(value.y);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
-function extensionWindowOptions(kind) {
+function extensionWindowOptions(kind, { anchored = false } = {}) {
+  if (kind === 'popup' && anchored) return {
+    width: 320, height: 240, minWidth: 160, minHeight: 80,
+    useContentSize: true, frame: false, resizable: false, movable: false,
+    minimizable: false, maximizable: false, fullscreenable: false,
+    skipTaskbar: true, hasShadow: true, roundedCorners: true
+  };
   if (kind === 'popup') return {
     width: 360, height: 480, minWidth: 160, minHeight: 100,
     useContentSize: true, resizable: true
@@ -50,8 +56,27 @@ function popupPosition(bounds, area) {
   };
 }
 
-function attachPopupSizing(win, screen, { host = null, initialWait = 300, debounceMs = 24 } = {}) {
+const ANCHOR_GAP = 6;
+function sanitizeAnchor(anchor) {
+  if (!anchor || typeof anchor !== 'object') return null;
+  const right = Number(anchor.right), bottom = Number(anchor.bottom);
+  if (!Number.isFinite(right) || !Number.isFinite(bottom)) return null;
+  return { right, bottom };
+}
+
+function anchoredPopupPosition(bounds, area) {
+  if (!validArea(area)) return { x: bounds.x, y: bounds.y };
+  const margin = Math.min(ANCHOR_GAP, Math.max(0, (area.width - bounds.width) / 2));
+  const left = area.x + margin, top = area.y + margin;
+  return {
+    x: Math.round(clamp(bounds.x, left, Math.max(left, area.x + area.width - margin - bounds.width))),
+    y: Math.round(clamp(bounds.y, top, Math.max(top, area.y + area.height - margin - bounds.height)))
+  };
+}
+
+function attachPopupSizing(win, screen, { host = null, anchor = null, initialWait = 300, debounceMs = 24 } = {}) {
   const contents = win.webContents;
+  const anchorPoint = sanitizeAnchor(anchor);
   let preferred = null, pending = null, disposed = false, manual = false;
   let displayKey = '', readyTimer, resolveReady, positioning = false;
   let hostBase = null, hostAnchor = null, appliedHostScale = 1;
@@ -63,8 +88,35 @@ function attachPopupSizing(win, screen, { host = null, initialWait = 300, deboun
   };
   const settle = () => { clearTimeout(readyTimer); resolveReady(); };
   const alive = () => !disposed && !win.isDestroyed() && !contents.isDestroyed();
+  const hostContentBounds = () => {
+    if (!host || host.isDestroyed?.()) return null;
+    try {
+      const b = host.getContentBounds?.();
+      return validArea(b) ? b : null;
+    } catch { return null; }
+  };
+  const anchoredCoords = size => {
+    if (!anchorPoint) return null;
+    const cb = hostContentBounds();
+    if (!cb) return null;
+    let zoom = 1;
+    try {
+      const z = Number(host.webContents?.getZoomFactor?.());
+      if (positive(z)) zoom = z;
+    } catch {}
+    return {
+      x: Math.round(cb.x + anchorPoint.right * zoom - size.width),
+      y: Math.round(cb.y + anchorPoint.bottom * zoom + ANCHOR_GAP)
+    };
+  };
   const display = () => {
-    try { return screen?.getDisplayMatching(win.getBounds()) || null; } catch { return null; }
+    try {
+      if (anchorPoint) {
+        const cb = hostContentBounds();
+        if (cb) return screen?.getDisplayMatching(cb) || null;
+      }
+      return screen?.getDisplayMatching(win.getBounds()) || null;
+    } catch { return null; }
   };
   const key = value => value ? JSON.stringify([value.id, value.workArea, value.scaleFactor]) : '';
   const boundsOf = target => {
@@ -114,13 +166,15 @@ function attachPopupSizing(win, screen, { host = null, initialWait = 300, deboun
   function apply() {
     if (!alive() || win.isMaximized?.() || win.isFullScreen?.() || win.isMinimized?.()) return;
     try {
-      captureHostAnchor();
-      const scale = hostScale();
-      if (!manual) applyHostZoom(scale);
+      if (!anchorPoint) {
+        captureHostAnchor();
+        const scale = hostScale();
+        if (!manual) applyHostZoom(scale);
+      }
       const current = win.getBounds(), content = win.getContentSize(), monitor = display();
       displayKey = key(monitor);
       if (!manual) {
-        const wanted = popupContentSize(preferred || { width: 360, height: 480 }, {
+        const wanted = popupContentSize(preferred || (anchorPoint ? { width: 320, height: 240 } : { width: 360, height: 480 }), {
           width: current.width - content[0], height: current.height - content[1]
         }, monitor?.workArea);
         if (wanted) {
@@ -134,14 +188,20 @@ function attachPopupSizing(win, screen, { host = null, initialWait = 300, deboun
       }
       const resized = win.getBounds();
       let position = resized;
-      const state = hostState();
-      if (state && hostAnchor) {
-        position = { ...resized,
-          x: Math.round(state.bounds.x + hostAnchor.x * state.bounds.width),
-          y: Math.round(state.bounds.y + hostAnchor.y * state.bounds.height)
-        };
+      if (anchorPoint) {
+        const coords = anchoredCoords(resized);
+        if (coords) position = { ...resized, x: coords.x, y: coords.y };
+        position = { ...position, ...anchoredPopupPosition(position, monitor?.workArea) };
+      } else {
+        const state = hostState();
+        if (state && hostAnchor) {
+          position = { ...resized,
+            x: Math.round(state.bounds.x + hostAnchor.x * state.bounds.width),
+            y: Math.round(state.bounds.y + hostAnchor.y * state.bounds.height)
+          };
+        }
+        position = { ...position, ...popupPosition(position, monitor?.workArea) };
       }
-      position = { ...position, ...popupPosition(position, monitor?.workArea) };
       if (position.x !== resized.x || position.y !== resized.y) {
         positioning = true;
         try { win.setPosition(position.x, position.y); } finally { positioning = false; }
@@ -185,4 +245,4 @@ function attachPopupSizing(win, screen, { host = null, initialWait = 300, deboun
   apply(); // Ensure even an empty/failing page's fallback window fits the screen.
   return { ready, dispose };
 }
-module.exports = { extensionWindowOptions, popupContentSize, popupPosition, attachPopupSizing };
+module.exports = { extensionWindowOptions, popupContentSize, popupPosition, sanitizeAnchor, anchoredPopupPosition, attachPopupSizing };

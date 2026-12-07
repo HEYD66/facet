@@ -23,7 +23,7 @@ class CompatTabs{
   listen('did-frame-finish-load',(e,main,pid,rid)=>{const d=details(main,pid,rid);if(d&&!row.errors.has(d.frameId))this.c.broadcast('webNavigation.onCompleted',[d]);this.c.broadcast('tabs.onUpdated',[wc.id,{status:'complete'},this.tab(row)]);this.update(row.group);});
   const registerFrame=f=>{if(!f||f.isDestroyed()||row.domFrames.has(f))return;const fn=()=>{const d=details(f===wc.mainFrame,f.processId,f.routingId);if(d)this.c.broadcast('webNavigation.onDOMContentLoaded',[d]);};f.on('dom-ready',fn);row.domFrames.set(f,fn);};registerFrame(wc.mainFrame);listen('frame-created',(_e,info)=>registerFrame(info.frame));
   listen('did-fail-load',(e,code,description,url,main,pid,rid)=>{if(code===-3)return;const d=details(main,pid,rid,url);if(d){row.errors.add(d.frameId);this.c.broadcast('webNavigation.onErrorOccurred',[{...d,error:description}]);}});
-  listen('page-title-updated',()=>{const saved=this.c.state.data.history.find(x=>x.url===wc.getURL());if(saved){saved.title=wc.getTitle();this.c.state.save();}this.c.broadcast('tabs.onUpdated',[wc.id,{title:wc.getTitle()},this.tab(row)]);this.update(row.group);});
+  listen('page-title-updated',()=>{const title=wc.getTitle();if(title===row.lastTitle)return;row.lastTitle=title;const saved=this.c.state.data.history.find(x=>x.url===wc.getURL());if(saved&&saved.title!==title){saved.title=title;this.c.state.saveSoon();}this.c.broadcast('tabs.onUpdated',[wc.id,{title},this.tab(row)]);this.update(row.group);});
   listen('focus',()=>{this.focusedId=wc.id;this.c.broadcast('tabs.onActivated',[{tabId:wc.id,windowId:row.group?.win.id||this.primaryWindowId}]);});
   listen('destroyed',()=>this.forget(row));return row;
  }

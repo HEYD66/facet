@@ -125,17 +125,59 @@ window.__facetBuiltinUS = GM_info.script.name;
     assert.equal(usCheck.name, '测试脚本');
     ok('Builtin facet-userscripts manager saves and injects userscript with GM_addStyle + GM_info');
 
-    // 5. Test linguist-compact adapted popup + options button (no openOptionsPage error)
-    await c.extensions.open(a.id, trRes.id, 'popup');
-    const pop = [...r.extensionWindows][0];
-    assert.ok(pop, 'linguist popup opened');
+    // 5. Test linguist-compact adapted popup as Chrome-style anchored frameless popover
+    const anchor = { right: 980, bottom: 88 };
+    await c.extensions.open(a.id, trRes.id, 'popup', { anchor, bgColor: '#22211f' });
+    const pop = c.extensions.anchoredPopup?.win;
+    assert.ok(pop && !pop.isDestroyed(), 'linguist anchored popover opened');
+    assert.equal(pop.isResizable(), false, 'anchored popover should be frameless non-resizable');
+    const popBounds = pop.getBounds(), popContent = pop.getContentSize();
+    assert.ok(popBounds.height - popContent[1] <= 4, 'anchored popover should have no OS titlebar');
+    const hostContent = win.getContentBounds();
+    const expectedRight = hostContent.x + anchor.right;
+    const expectedTop = hostContent.y + anchor.bottom + 6;
+    assert.ok(Math.abs(popBounds.x + popBounds.width - expectedRight) <= 12, 'anchored popover aligns with toolbar icon right edge');
+    assert.ok(Math.abs(popBounds.y - expectedTop) <= 12, 'anchored popover sits directly below toolbar icon');
     await wait(() => pop.webContents.executeJavaScript('!document.getElementById("translate").disabled'), 'linguist popup connected');
-    await pop.webContents.executeJavaScript('document.getElementById("more").click(); document.getElementById("advanced").click();');
+    // Verify Escape closes the anchored popover
+    pop.webContents.emit('before-input-event', { preventDefault() {} }, { type: 'keyDown', key: 'Escape' });
+    assert.equal(c.extensions.anchoredPopup, null, 'Escape closes anchored popover');
+    assert.equal(r.extensionWindows.size, 0, 'anchored popover removed from runtime.extensionWindows');
+    // Re-open anchored and verify toggle on repeat click
+    await c.extensions.open(a.id, trRes.id, 'popup', { anchor });
+    assert.ok(c.extensions.anchoredPopup?.win, 'anchored popover re-opened');
+    await c.extensions.open(a.id, trRes.id, 'popup', { anchor });
+    assert.equal(c.extensions.anchoredPopup, null, 'clicking same icon again toggles popover closed');
+    // Re-open anchored, click advanced options -> opens in tab via tabs.create
+    await c.extensions.open(a.id, trRes.id, 'popup', { anchor });
+    const pop2 = c.extensions.anchoredPopup?.win;
+    await wait(() => pop2.webContents.executeJavaScript('!document.getElementById("translate").disabled'), 'linguist popup connected again');
+    await pop2.webContents.executeJavaScript('document.getElementById("more").click(); document.getElementById("advanced").click();');
     await wait(() => {
       const all = [...r.extensionHost.compat.tabs.rows.values()];
       return all.some((row) => row.wc.getURL().includes('/pages/options/options.html'));
     }, 'linguist advanced options page opened via tabs.create');
-    ok('Builtin linguist-compact popup connects and opens advanced options cleanly in Electron');
+    c.extensions.closeAnchoredPopup('test');
+    ok('Builtin linguist-compact opens as anchored frameless popover, toggles, handles Escape, and opens options cleanly');
+
+    // 5b. Test extension options opening in instance browser tab bar (Chrome-style, no standalone BrowserWindow)
+    const tabsBefore = r.tabs.size;
+    const optTab1 = await c.extensions.open(a.id, trRes.id, 'options', { inTab: true });
+    assert.ok(optTab1?.tabId, 'options opened in browser tab');
+    assert.equal(optTab1.reused, false, 'first options open creates a tab');
+    assert.equal(r.extensionWindows.size, 0, 'in-tab options does not create standalone BrowserWindow');
+    assert.equal(r.tabs.size, tabsBefore + 1, 'instance tab count increased by 1');
+    assert.equal(r.activeTabId, optTab1.tabId, 'options tab becomes active tab');
+    await wait(() => r.view.webContents.getURL().includes('/pages/options/options.html') && !r.view.webContents.isLoading(), 'options tab loaded');
+    const optTab2 = await c.extensions.open(a.id, trRes.id, 'options', { inTab: true });
+    assert.equal(optTab2.tabId, optTab1.tabId, 'reopening options reuses existing tab');
+    assert.equal(optTab2.reused, true, 'second open reports reused');
+    assert.equal(r.tabs.size, tabsBefore + 1, 'no duplicate options tab created');
+    const persisted = c.store.get(a.id).browserTabs?.items || [];
+    assert.ok(persisted.every((item) => !item.url.startsWith('chrome-extension:')), 'extension options URL is not persisted to browserTabs');
+    await c.closeTab(a.id, optTab1.tabId);
+    assert.equal(r.tabs.size, tabsBefore, 'closing options tab restores original tab count');
+    ok('Extension options opens inside instance tab bar, reuses existing tab, and keeps persisted tabs clean');
 
     // 6. Test in-place reinstall/repair preserves instance running state
     const updated = await installBuiltinExtension(c, 'facet-userscripts');
