@@ -24,7 +24,7 @@ app.whenReady().then(async()=>{try{
  await ui('gridPrefs.mode="saver";route("grid")');await until(()=>c.grid?.mode==='saver','saver');await sleep(200);const aInGrid=await read(aw);
  const bId=(await c.newTab(id,{url:base+'/b'})).tabId,bw=r.view.webContents;await until(()=>bw.getTitle()==='Review /b'&&!bw.isLoading(),'tab b');await sleep(200);
  const switched={a:await read(aw),b:await read(bw)};
- assert.equal(switched.a.throttle,true);assert.equal(switched.b.throttle,true);
+ assert.equal(switched.a.throttle,false);assert.equal(switched.b.throttle,false);
  await ui('route("browser",'+JSON.stringify(id)+')');await until(()=>!c.grid,'leave grid');await r.viewportWork;await sleep(300);const afterLeave={a:await read(aw),b:await read(bw)};
  await c.activateTab(id,aId);await r.viewportWork;await sleep(300);const restoredA=await read(aw);
  await ui('route("instances")');await sleep(200);const hiddenStart=await read(aw);await sleep(650);const hiddenEnd=await read(aw);

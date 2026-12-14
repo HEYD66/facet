@@ -9,7 +9,16 @@ function sync(r,tab){if(current(r,tab)){for(const key of PAGE_FIELDS)r[key]=tab[
 function isExtensionURL(url,extensionId){if(!extensionId||typeof url!=='string')return false;try{const u=new URL(url);return u.protocol==='chrome-extension:'&&u.hostname===extensionId;}catch{return false;}}
 function allowedTabURL(tab,value){if(isExtensionURL(value,tab?.extensionId))return new URL(value).href;return tabURL(value);}
 function saved(r){const items=[...r.tabs.values()].filter(tab=>tab.url==='about:blank'||/^https?:/i.test(tab.url)).map(tab=>({id:tab.id,url:tab.url}));if(!items.length)return null;const activeId=items.some(x=>x.id===r.activeTabId)?r.activeTabId:items[items.length-1].id;return {activeId,items};}
+// Coalesce same-document navigation bursts. A real navigation, tab change
+// or teardown always flushes the current list synchronously.
+function schedulePersist(c,id,r){
+ if(r.pendingTabSave)return;
+ const flush=()=>{try{persist(c,id,r);}catch{c.log(id,'网页标签地址保存失败，当前页面仍保留','WARN');}};
+ const timer=setTimeout(flush,150);timer.unref?.();
+ r.pendingTabSave={timer,flush};
+}
 function persist(c,id,r){
+ if(r.pendingTabSave){clearTimeout(r.pendingTabSave.timer);delete r.pendingTabSave;}
  if(c.runtimes.get(id)!==r||r.tabsClosing||!r.tabs?.size)return;
  const browserTabs=saved(r);if(!browserTabs)return;
  const x=c.store.get(id),active=r.tabs.get(r.activeTabId),patch={browserTabs};
@@ -31,10 +40,9 @@ async function loadPage(c,id,r,tab){
  // Same 1:1 size the tab will be presented at, so a background tab never lays out larger than its screen.
  const initial=require('./viewport.cjs').presentedBounds(r.environment,{width:initialBounds.width,height:initialBounds.height},r.remoteViewport);
  view.setBounds({x:0,y:0,width:initial.width,height:initial.height});
- require('./background-rendering.cjs').setThrottling(r,!!c.grid&&c.grid.mode!=='live'&&!r.extensionWindows?.size);
  const alive=()=>!wc.isDestroyed()&&c.runtimes.get(id)===r&&r.tabs?.get(tab.id)===tab;
  // Each committed document can replace its native rendering widget. Reapply
- // the current policy after commit; explicit grid saver throttling still wins.
+ // the same unthrottled policy in all layouts after commit.
  const resumeRendering=()=>{if(alive())require('./background-rendering.cjs').resume(wc);};
  wc.on('dom-ready',resumeRendering);wc.on('did-finish-load',resumeRendering);
  const changed=()=>{if(!alive())return;const url=wc.getURL();if(url==='about:blank'||/^https?:/i.test(url)||isExtensionURL(url,tab.extensionId))tab.url=url;tab.title=wc.getTitle()||tab.fallbackTitle||'';sync(r,tab);c.emitSoon();};
@@ -63,7 +71,7 @@ async function loadPage(c,id,r,tab){
  });
  wc.on('did-create-window',(win,details)=>c.adoptPopup(id,r,x,win,details));
  const guard=(event,url)=>{try{allowedTabURL(tab,url);}catch{event.preventDefault();}};wc.on('will-navigate',guard);wc.on('will-redirect',guard);
- wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',navigated);wc.on('page-title-updated',changed);wc.on('did-stop-loading',changed);
+ wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',(_e,_url,main)=>{if(main===false||!alive())return;changed();restoreAddressFocus();schedulePersist(c,id,r);});wc.on('page-title-updated',changed);wc.on('did-stop-loading',changed);
  wc.on('did-start-navigation',(_event,_url,inPlace,main)=>{if(main&&!inPlace)tab.loadFailed=false;});
  wc.on('did-start-loading',()=>{if(!alive())return;tab.pageState='加载中';sync(r,tab);c.emitSoon();});
  wc.on('did-finish-load',()=>{if(!alive())return;tab.pageState='已完成加载（不代表所有资源可用）';tab.lastLoadedAt=new Date().toISOString();tab.error='';if(!tab.loadFailed&&/^https?:/i.test(wc.getURL()))c.clearProxyAlert(id,r);sync(r,tab);c.emitSoon();});
@@ -90,24 +98,43 @@ async function loadPage(c,id,r,tab){
    tab.backgroundViewport=true;
   }
   if(!alive()||c.disposing||!['starting','running'].includes(r.status)||r.core&&!r.core.child)throw Error('实例已停止或代理内核退出');
+  try{await require('./background-rendering.cjs').keepDrawing(wc);}
+  catch{if(alive())c.log(id,'无法启用后台持续绘制，网页仍会正常加载','WARN');}
+  if(!alive()||c.disposing)throw Error('实例已停止');
   r.extensionHost?.bindPage(wc);return tab;
  }catch(error){r.extensionHost?.unbindPage(wc);try{c.window.contentView.removeChildView(view);}catch{}if(!wc.isDestroyed())wc.close({waitForBeforeUnload:false});tab.view=null;throw error;}
 }
 function show(c,id,r,tab,{focus='page'}={}){
- const old=r.view,changed=r.activeTabId!==tab.id;if(old!==tab.view){c.releaseCapture(r);c.removeDevToolsView(r,true);if(old){old.setVisible(false);require('./background-rendering.cjs').resume(old.webContents);if(r.gridParent){r.gridParent.removeChildView(old);c.window.contentView.addChildView(old);r.gridParent=null;}}r.viewportKey=null;r.gridApplied=null;r.gridBounds=null;}
+ const old=r.view,changed=r.activeTabId!==tab.id;if(old!==tab.view){c.releaseCapture(r);c.removeDevToolsView(r,true);if(old){require('./background-rendering.cjs').setPageVisible(old,false);if(r.gridParent){r.gridParent.removeChildView(old);c.window.contentView.addChildView(old);r.gridParent=null;}}r.viewportKey=null;r.gridApplied=null;r.gridBounds=null;}
  r.activeTabId=tab.id;r.view=tab.view;sync(r,tab);if(changed)require('./page-tools.cjs').changed(c,id,r);
  if(old&&old!==tab.view)require('./tile-input.cjs').changed(r,old.webContents);
- require('./background-rendering.cjs').setThrottling(r,!!c.grid&&c.grid.mode!=='live'&&!r.extensionWindows?.size);
  if(r.extensionHost?.compat?.tabs){const compat=r.extensionHost.compat;compat.tabs.focusedId=tab.view.webContents.id;if(changed)compat.broadcast('tabs.onActivated',[{tabId:tab.view.webContents.id,windowId:compat.tabs.primaryWindowId}]);}
  if(focus!=='address')tab.keepAddressFocus=false;
- if(c.grid)c.applyGrid();else if(c.activeId===id&&c.bounds){c.setDevToolsLayout(r,c.bounds);tab.view.setVisible(r.status==='running');if(r.status==='running'){if(focus==='address'){if(!c.window.isDestroyed())c.window.webContents.focus();}else if(focus==='page')tab.view.webContents.focus();}}
+ if(c.grid)c.applyGrid();else if(c.activeId===id&&c.bounds){c.setDevToolsLayout(r,c.bounds);require('./background-rendering.cjs').setPageVisible(tab.view,r.status==='running');if(r.status==='running'){if(focus==='address'){if(!c.window.isDestroyed())c.window.webContents.focus();}else if(focus==='page')tab.view.webContents.focus();}}
  require('./background-rendering.cjs').scheduleViewportRestore(c.window,r,tab);
  persist(c,id,r);c.emitSoon();
 }
 function navigatePage(c,id,r,tab){if(tab.started)return;tab.started=true;tab.view.webContents.loadURL(tab.url).catch(error=>{if(error.code!=='ERR_ABORTED'&&c.runtimes.get(id)===r)c.log(id,'网页未能完成加载，请检查网址或网络','WARN');});}
 async function initialize(c,id,r,x){
  const plan=forInstance(x);r.tabs=new Map(plan.items.map(item=>[item.id,{...item,title:'',pageState:'等待加载',error:'',view:null}]));r.activeTabId=plan.activeId;
- const tab=r.tabs.get(plan.activeId);await loadPage(c,id,r,tab);show(c,id,r,tab);return tab.view.webContents;
+ const active=r.tabs.get(plan.activeId);
+ await loadPage(c,id,r,active);
+ // Bind every saved page to the instance before extensions load. Only show the selected tab.
+ for(const tab of r.tabs.values()){
+  if(tab===active)continue;
+  try{await loadPage(c,id,r,tab);}
+  catch(error){
+   if(c.disposing||r.status!=='starting'||c.runtimes.get(id)!==r)throw error;
+   tab.pageState='加载失败';tab.loadFailed=true;tab.error='后台标签初始化失败，请点击标签重试';
+   c.log(id,tab.error,'WARN');
+  }
+ }
+ show(c,id,r,active);
+}
+function navigateRestored(c,id,r){
+ const active=r.tabs.get(r.activeTabId);
+ navigatePage(c,id,r,active);
+ for(const tab of r.tabs.values())if(tab!==active&&tab.view)navigatePage(c,id,r,tab);
 }
 function runtime(c,id){if(c.disposing)throw Error('应用正在退出');if(c.proxyModeSwitching)throw Error(require('./proxy-mode.cjs').busyMessage);if(c.transfer.progress?.running&&c.transfer.progress.ids.includes(id))throw Error('所选实例正在导出，请等待完成');const r=c.runtimes.get(id);if(!r?.view||r.tabsClosing||r.status!=='running')throw Error('请先启动实例');return r;}
 async function create(c,id,{url=require('./browser-tabs-state.cjs').NEW_TAB_URL,active=true,focusAddress:keepAddress=false}={}){
@@ -140,9 +167,10 @@ async function close(c,id,tabId){
  persist(c,id,r);c.emit();return {closed:tabId};
 }
 function stopPages(c,r){
+ r.pendingTabSave?.flush();
  r.tabsClosing=true;r.find=null;r.pageMenu?.closePopup();r.pageMenu=null;
  const pages=r.tabs?[...r.tabs.values()]:r.view?[{view:r.view}]:[];r.closingViews=[];
  for(const tab of pages){clearTimeout(tab.backgroundViewportTimer);const view=tab.view;if(!view)continue;const wc=view.webContents;try{(view===r.view&&r.gridParent?r.gridParent:c.window.contentView).removeChildView(view);}catch{}if(!wc.isDestroyed()){r.closingViews.push(wc);wc.stop();wc.close({waitForBeforeUnload:false});}tab.view=null;}
  r.closingView=r.closingViews[0]||null;r.view=null;r.gridParent=null;r.gridBounds=null;
 }
-module.exports={initialize,navigatePage,snapshot,create,openExtensionTab,activate,close,stopPages,persist};
+module.exports={initialize,navigatePage,navigateRestored,snapshot,create,openExtensionTab,activate,close,stopPages,persist};

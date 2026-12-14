@@ -1,0 +1,76 @@
+'use strict';
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+const {ControlState} = require('../src/main/control-state.cjs');
+const {DiagnosticHistory} = require('../src/main/diagnostic-history.cjs');
+const {Library} = require('../src/main/library.cjs');
+const {summaries} = require('../src/main/node-evidence.cjs');
+
+test('one full baseline per document, dirty rows only, reset after reload and release on close', () => {
+  const contents = new EventEmitter(), sent = [];
+  contents.send = (channel,payload) => sent.push([channel,structuredClone(payload)]);
+  const publisher = new ControlState(contents);
+  const state = {library:[],instances:[{id:'a',title:'a'},{id:'b',title:'b'}],job:{done:0}};
+  publisher.send(state);
+  publisher.send(state);
+  assert.equal(sent.length,1);
+  state.instances[1].title = 'new';
+  state.job.done++;
+  publisher.send(state);
+  assert.deepEqual(sent[1],['core:state-delta',{changes:{job:{done:1}},updates:[[1,state.instances[1]]]}]);
+  state.instances.reverse();
+  publisher.send(state);
+  assert.deepEqual(sent[2][1].changes.instances,state.instances);
+  contents.emit('did-start-loading');
+  publisher.send(state);
+  assert.deepEqual(sent[3],['core:state',state]);
+  publisher.dispose();
+  assert.equal(contents.listenerCount('did-start-loading'),0);
+  assert.equal(publisher.previous,null);
+});
+
+test('node projection invalidates on diagnostics, port status, assignment and source replacement', () => {
+  const library = Object.create(Library.prototype);
+  const node = {name:'sample',server:'example.org',port:80,type:'http'};
+  library.data = {sources:[{id:'s',nodes:[node]}]};
+  const history = new DiagnosticHistory(), results = new Map();
+  const entries = new Map();
+  const c = {library,store:{list:()=>[]},diagnostics:{history,results},proxyPool:{entries,lookup:()=>({running:entries.size>0})}};
+  const first = summaries(c);
+  assert.equal(first,summaries(c));
+  const row = {sourceId:'s',name:node.name,kind:'latency',ok:true,latencyMs:80,at:new Date().toISOString()};
+  history.record(row);
+  const get = () => summaries(c)[0].nodes[0];
+  assert.equal(get().evidence.latencyMs,80);
+  results.set('row',{...row,latencyMs:50});
+  assert.equal(get().evidence.latencyMs,50);
+  results.set('row',{...row,latencyMs:12});
+  assert.equal(get().evidence.latencyMs,12);
+  entries.set('test',{group:{core:{child:{}}},port:30000});
+  assert(get().localProxy.running);
+  c.store = {list:()=>[{id:'a',name:'test',network:{mode:'mihomo',nodeName:node.name}}],nodes:()=>[node]};
+  c.runtimes = new Map([['a',{status:'running',core:{proxyPort:30000,child:{}}}]]);
+  assert.equal(get().activeProxies.length,1);
+  const copy = library.node('s',node.name);
+  copy.port = 42;
+  assert.equal(library.node('s',node.name).port,80);
+  library.data = {sources:[{id:'s',nodes:[node],excluded:[node.name]}]};
+  assert.equal(get(),undefined);
+  assert.throws(()=>library.node('s',node.name));
+});
+
+test('batched diagnostic writes keep the same rows and schedule one flush', () => {
+  const h = new DiagnosticHistory(), single = new DiagnosticHistory();
+  const rows = Array.from({length:40},(_,i)=>({name:'n'+i%2,sourceId:'s',kind:'latency',at:new Date(i).toISOString(),ok:true,latencyMs:i}));
+  const v = h.version;
+  assert.equal(h.recordMany([...rows,{...rows[0],cached:true}]),40);
+  assert.equal(h.version,v+1);
+  for(const row of rows)single.record(row);
+  assert.deepEqual(h.list(),single.list());
+  h.forget('s',['n1']);
+  h.record(rows[1]);
+  assert.equal(h.count,2);
+  h.clear('s');
+  assert.equal(h.count,0);
+});

@@ -35,13 +35,30 @@ function evidence(source,name,index){
  const ip=latest('ip'),latency=latest('latency'),old=history?.ip?.lastOk;
  const success=ip?.ok?ip:valid(old)?old:null;let locale=null;
  if(success){try{locale={...fromProbe(success),origin:'measured',historical:ip?.ok!==true};}catch{const code=String(success.countryCode||'').toUpperCase();if(net.isIP(success.ip)&&/^[A-Z]{2}$/.test(code)&&!['ZZ','XX'].includes(code)){const country=new Intl.DisplayNames(['zh-CN'],{type:'region'}).of(code);if(country!==code){const language=({US:'en-US',GB:'en-GB',CA:'en-CA',AU:'en-AU',SG:'en-SG',TW:'zh-TW',HK:'zh-HK'})[code]||new Intl.Locale('und-'+code).maximize().language+'-'+code;locale={countryCode:code,country:success.country||country,language,timezone:'',origin:'measured',historical:ip?.ok!==true};}}}if(locale&&!locale.country)locale.country=new Intl.DisplayNames(['zh-CN'],{type:'region'}).of(locale.countryCode);}
- const inferred=infer(name);if(!locale&&inferred)locale=inferred;
+ if(!locale)locale=infer(name);
  const redact=require('./workspace.cjs').redact;
  return {locale,ip:success?.ip||'',ipAt:success?.at||'',ipStatus:ip?ip.ok?'success':'failed':'untested',ipError:ip&&!ip.ok?redact(String(ip.error||'查询失败')).slice(0,200):'',latencyMs:latency?.ok&&Number.isFinite(latency.latencyMs)?latency.latencyMs:null,latencyAt:latency?.at||'',latencyStatus:latency?latency.ok?'success':'failed':'untested',latencyError:latency&&!latency.ok?redact(String(latency.error||'检测失败')).slice(0,200):''};
 }
 function describe(controller,sourceId,name){const source=controller.library.get(sourceId);controller.library.node(sourceId,name);return evidence(source,name,indexes(controller));}
 function activeNodePorts(controller){const ports=new Map(),{nodeKey}=require('./node-port-registry.cjs');for(const instance of controller.store.list()){const runtime=controller.runtimes?.get(instance.id),port=runtime?.core?.proxyPort;if(instance.network.mode!=='mihomo'||!['running','starting'].includes(runtime?.status)||!runtime?.core?.child||!Number.isInteger(port))continue;const node=controller.store.nodes(instance.id).find(n=>n.name===instance.network.nodeName);if(!node)continue;const key=nodeKey(node),rows=ports.get(key)||[];rows.push({instanceId:instance.id,instanceName:instance.name,port});ports.set(key,rows);}return ports;}
-function summaries(controller){const index=indexes(controller),ports=activeNodePorts(controller),{nodeKey}=require('./node-port-registry.cjs');return controller.library.summaries().map(source=>{const raw=controller.library.get(source.id),rawNodes=new Map(raw.nodes.map(node=>[node.name,node]));return {...source,nodes:source.nodes.map(node=>node.hint?node:{...node,evidence:evidence(raw,node.name,index),localProxy:controller.proxyPool?.lookup(rawNodes.get(node.name))||null,activeProxies:ports.get(nodeKey(rawNodes.get(node.name)))||[]})};});}
+// Cache only the latest projection. Library commits and port-registry writes
+// replace their data objects. Diagnostic rows are replaced, not mutated.
+const projections = new WeakMap();
+function summaries(controller){
+ const ports=activeNodePorts(controller),pool=controller.proxyPool;
+ const signature=JSON.stringify([[...ports],pool?.network?.settings,
+   pool?.entries ? Array.from(pool.entries,([key,e])=>[key,e.port,!!e.group.core.child,!!e.group.failed,!!e.external]) : null]);
+ const results=Array.from(controller.diagnostics.results.values());
+ const version=controller.diagnostics.history?.version;
+ const cached=projections.get(controller);
+ if(cached && cached.data===controller.library.data && cached.registry===pool?.registry?.data &&
+    cached.version===version && cached.signature===signature &&
+    results.length===cached.results.length && results.every((row,i)=>row===cached.results[i]))return cached.value;
+ const value=buildSummaries(controller,ports);
+ projections.set(controller,{data:controller.library.data,registry:pool?.registry?.data,version,signature,results,value});
+ return value;
+}
+function buildSummaries(controller,ports){const index=indexes(controller),{nodeKey}=require('./node-port-registry.cjs');return controller.library.summaries().map(source=>{const raw=controller.library.get(source.id),rawNodes=new Map(raw.nodes.map(node=>[node.name,node]));return {...source,nodes:source.nodes.map(node=>node.hint?node:{...node,evidence:evidence(raw,node.name,index),localProxy:controller.proxyPool?.lookup(rawNodes.get(node.name))||null,activeProxies:ports.get(nodeKey(rawNodes.get(node.name)))||[]})};});}
 function assignmentUsage(controller){
  const {nodeKey}=require('./node-port-registry.cjs'),usage=new Map();
  // A stopped instance still owns its saved proxy assignment. Match full configuration, not just its display name.

@@ -41,11 +41,17 @@ function restoreUiState(){
  advancedEnvironmentOpen=saved.advancedEnvironmentOpen===true;
  return true;
 }
+let lastUiState;
 function saveUiState(){
  clearTimeout(uiSaveTimer);uiSaveTimer=null;if(!uiReady)return;
- const value={v:1,savedAt:new Date().toISOString(),localOpen:[...localOpen],activeId,view:view==='favorites'?'proxies':view,advancedEnvironmentOpen,
+ const value={v:1,localOpen:[...localOpen],activeId,view:view==='favorites'?'proxies':view,advancedEnvironmentOpen,
   filters:{globalLogTab,runtimeOutputChannel,runtimeOutputSearch,librarySort,libraryOnly,libraryConcurrency,libraryMinSuccess,libraryIncludeHints,librarySource,librarySearch,globalLogLevel,globalLogScope,globalLogInstance,globalLogSource,filter,search,favoriteTab}};
- try{localStorage.setItem(UI_STATE_KEY,JSON.stringify(value));}catch{}
+ try{
+  const next=JSON.stringify(value);
+  if(next===lastUiState&&localStorage.getItem(UI_STATE_KEY)!==null)return;
+  localStorage.setItem(UI_STATE_KEY,JSON.stringify({...value,savedAt:new Date().toISOString()}));
+  lastUiState=next;
+ }catch{}
 }
 function scheduleUiSave(){if(!uiReady)return;clearTimeout(uiSaveTimer);uiSaveTimer=setTimeout(saveUiState,200);}
 function applyUiDetails(){const d=document.querySelector('#content details.advanced-environment');if(d&&advancedEnvironmentOpen&&!d.open)d.open=true;}
@@ -53,7 +59,7 @@ function applyUiDetails(){const d=document.querySelector('#content details.advan
 // Scroll positions are remembered per view (and per instance for instance views) for this run only.
 function uiScrollKey(key){const name=String(key||'').split(':')[0];return globalViews.includes(name)?name:key;}
 function uiScrollElement(selector){return selector==='#content'?$('#content'):document.querySelector('#content '+selector);}
-function rememberScroll(key){if(!key)return;const record={};for(const selector of uiScrollTargets){const el=uiScrollElement(selector);if(el&&el.scrollTop>0)record[selector]=el.scrollTop;}uiScrollMemory.set(uiScrollKey(key),record);}
+function rememberScroll(key){if(!key)return;const record={};for(const selector of uiScrollTargets){const el=uiScrollElement(selector);if(el&&el.scrollTop>0)record[selector]=el.scrollTop;}const id=uiScrollKey(key);uiScrollMemory.delete(id);if(Object.keys(record).length)uiScrollMemory.set(id,record);if(uiScrollMemory.size>256)uiScrollMemory.delete(uiScrollMemory.keys().next().value);}
 function restoreScroll(key){const record=uiScrollMemory.get(uiScrollKey(key))||{'#content':0};const apply=()=>{for(const [selector,top] of Object.entries(record)){const el=uiScrollElement(selector);if(el)el.scrollTop=top;}};apply();requestAnimationFrame(apply);}
 
 // Keep keyboard focus when render() rebuilds the tab strip, sidebar or workspace header.

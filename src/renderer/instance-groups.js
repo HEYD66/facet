@@ -8,6 +8,13 @@ function instanceGroups() {
   return state.instanceManagement?.groups ?? [];
 }
 
+function reconcileInstanceGroupFilter() {
+  if (instanceGroupFilter !== 'all' && instanceGroupFilter !== 'ungrouped' && !instanceGroups().some(item => item.id === instanceGroupFilter)) {
+    instanceGroupFilter = 'ungrouped';
+    selected.clear();
+  }
+}
+
 function instancesInGroup(group = instanceGroupFilter) {
   const byId = new Map(state.instances.map(row => [row.id, row]));
   const order = state.instanceManagement?.order ?? [...byId.keys()];
@@ -32,6 +39,7 @@ function instanceGroupBar(groupRows) {
     <div class="instance-group-actions">
       ${instanceGroupFilter !== 'all' ? `<button type="button" class="btn tiny" data-group-command="start" ${groupBatchCandidates(groupRows, 'start').length ? '' : 'disabled'}>启动本组</button>
       <button type="button" class="btn tiny" data-group-command="stop" ${groupBatchCandidates(groupRows, 'stop').length ? '' : 'disabled'}>停止本组</button>` : ''}
+      ${instanceGroups().some(group => group.id === instanceGroupFilter) ? '<button type="button" class="btn tiny danger" data-group-command="delete">删除分组</button>' : ''}
       <button type="button" class="btn tiny" data-group-command="create">${icon('plus')}新建分组</button>
     </div>
   </div>`;
@@ -54,6 +62,22 @@ function openInstanceGroupDialog(command, ids = []) {
   const creating = command === 'create';
   lastFocus = document.activeElement;
   rememberModalFocus();
+  if (command === 'delete') {
+    const group = instanceGroups().find(item => item.id === instanceGroupFilter);
+    if (!group) return;
+    const members = instancesInGroup(group.id).map(row => row.id);
+    modal = {type: 'instance-group-delete', id: group.id, ids: members};
+    const detail = members.length
+      ? `组内全部 ${members.length} 个实例将移至「未分组」。实例和数据都会保留，运行中的网页不会中断。`
+      : '这是一个空分组，删除后其他分组和实例不受影响。';
+    $('#modal').innerHTML = `<div class="modal-head"><h2 id="modalTitle">删除分组</h2></div>
+      <p class="description">确定删除分组「${esc(group.name)}」吗？${detail}</p>
+      <p id="nameError" class="error" role="alert"></p>
+      <div class="modal-actions"><button type="button" class="btn subtle" data-action="modal-close">取消</button><button type="button" class="btn danger" data-action="confirm">删除分组</button></div>`;
+    $('#modalBackdrop').hidden = false;
+    $('#modal [data-action="modal-close"]').focus();
+    return;
+  }
   modal = {type: creating ? 'instance-group-create' : 'instance-group-move', ids};
   const field = creating
     ? '<label class="field"><span>分组名称</span><input id="instanceGroupName" maxlength="40" required></label>'
@@ -66,7 +90,12 @@ function openInstanceGroupDialog(command, ids = []) {
 }
 
 async function confirmInstanceGroupDialog(data) {
-  if (data.type === 'instance-group-create') {
+  if (data.type === 'instance-group-delete') {
+    const {moved} = await request(data.type, {id: data.id, ids: data.ids, confirmed: true});
+    instanceGroupFilter = 'ungrouped';
+    selected.clear();
+    toast(moved ? `分组已删除，${moved} 个实例已移至「未分组」` : '空分组已删除');
+  } else if (data.type === 'instance-group-create') {
     const group = await request(data.type, {name: $('#instanceGroupName').value});
     instanceGroupFilter = group.id;
     selected.clear();

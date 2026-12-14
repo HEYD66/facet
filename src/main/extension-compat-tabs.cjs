@@ -30,7 +30,26 @@ class CompatTabs{
  forget(row){if(!this.rows.has(row.wc.id))return;const saved=row.lastTab;if(saved&&!this.closed){this.c.state.remember(saved);this.c.broadcast('sessions.onChanged',[]);}this.rows.delete(row.wc.id);for(const [name,fn]of row.listeners)row.wc.removeListener(name,fn);for(const [frame,fn]of row.domFrames)if(!frame.isDestroyed())frame.removeListener('dom-ready',fn);row.domFrames.clear();const debug=this.c.debugSessions.get(row.wc.id);if(debug){row.wc.debugger.removeListener('message',debug.message);row.wc.debugger.removeListener('detach',debug.detach);this.c.debugSessions.delete(row.wc.id);}if(this.focusedId===row.wc.id)this.focusedId=this.host.runtime.view?.webContents.id;for(const grants of this.c.activeGrants.values())grants.delete(row.wc.id);for(const key of Object.keys(this.c.state.data.action))if(key.endsWith(':'+row.wc.id))delete this.c.state.data.action[key];this.pruneGroup(row.groupId);if(row.group){row.group.tabs=row.group.tabs.filter(x=>x!==row);if(row.group.active===row.wc.id)row.group.active=row.group.tabs[0]?.wc.id;this.layout(row.group);this.update(row.group);}this.c.broadcast('tabs.onRemoved',[row.wc.id,{windowId:row.group?.win.id||this.primaryWindowId,isWindowClosing:this.closed||!row.primary&&!row.group?.tabs.length}]);if(row.group&&!this.closed&&!row.group.tabs.length&&!row.group.win.isDestroyed())row.group.win.close();}
  pruneGroup(id){if(id===-1||this.list().some(x=>x.groupId===id))return;const group=this.c.state.data.groups[id];if(group){delete this.c.state.data.groups[id];this.c.state.save();this.c.broadcast('tabGroups.onRemoved',[group]);}}
  async create(ctx,props={}){
-  object(props);for(const key of Object.keys(props))if(!['url','active','windowId','openerTabId','index','pinned','discarded'].includes(key))throw Error('不支持的标签创建参数：'+key);if(props.index!==undefined)number(props.index,0,2147483647);if(props.openerTabId!==undefined)this.get(props.openerTabId);if(props.pinned||props.discarded)throw Error('当前扩展标签不支持固定或预先丢弃');if(this.list().length>=32)throw Error('当前实例扩展网页上限 32 个');const url=this.url(ctx,props.url);let group;
+  object(props);for(const key of Object.keys(props))if(!['url','active','windowId','openerTabId','index','pinned','discarded'].includes(key))throw Error('不支持的标签创建参数：'+key);if(props.index!==undefined)number(props.index,0,2147483647);if(props.openerTabId!==undefined)this.get(props.openerTabId);if(props.pinned||props.discarded)throw Error('当前扩展标签不支持固定或预先丢弃');
+  const url=this.url(ctx,props.url);let group;
+  // Toolbar popups can request their own options page via tabs.create.
+  // Reuse the same instance tab as the extension center, even at the tab limit.
+  const options=ctx.manifest?.options_ui?.page||ctx.manifest?.options_page;
+  if(options&&props.active!==false&&(props.windowId===undefined||props.windowId===this.primaryWindowId)
+     &&url.startsWith('chrome-extension://'+ctx.id+'/')&&url===new URL(options,'chrome-extension://'+ctx.id+'/').href){
+   const {controller,instanceId,runtime}=this.host;
+   return controller.queue(instanceId,async()=>{
+    if(this.closed||controller.runtimes.get(instanceId)!==runtime)throw Error('扩展实例已停止');
+    if(this.list().length>=32&&![...runtime.tabs.values()].some(tab=>tab.extensionId===ctx.id&&tab.url===url))throw Error('当前实例扩展网页上限 32 个');
+    const popup=controller.extensions.anchoredPopup;
+    if(popup?.runtime===runtime&&popup.win.webContents===ctx.wc)controller.extensions.closeAnchoredPopup('context-change');
+    const result=await require('./browser-tabs.cjs').openExtensionTab(controller,instanceId,{url,extensionId:ctx.id,title:ctx.manifest.name+' · 设置'});
+    const row=this.get(result.webContentsId);
+    if(!result.reused)row.openerTabId=props.openerTabId;
+    return this.tab(row,ctx);
+   });
+  }
+  if(this.list().length>=32)throw Error('当前实例扩展网页上限 32 个');
   if(props.windowId===this.primaryWindowId){const result=await this.host.controller.newTab(this.host.instanceId,{url,active:props.active!==false});const row=this.get(result.webContentsId);row.openerTabId=props.openerTabId;return this.tab(row,ctx);}
   if(props.windowId!==undefined){group=this.groups.get(props.windowId);if(!group)throw Error('新标签需使用本实例扩展浏览窗口 ID；主工作台不接收嵌套标签');}
   else group=[...this.groups.values()].at(-1)||this.newGroup({focused:props.active!==false});

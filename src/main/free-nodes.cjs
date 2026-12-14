@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {chooseSources, candidatesFrom, pickCandidates, kindOf, signature, KINDS} = require('./free-node-catalog.cjs');
+const {KINDS} = require('./free-node-catalog.cjs');
 const {verifyBatch, BATCH_SIZE, PARALLEL_BATCHES, PROBE_PROVIDER} = require('./free-node-scan.cjs');
 const {hintNode} = require('./library.cjs');
 
@@ -25,7 +25,9 @@ function options(value = {}) {
   const target = number(value.target, DEFAULT_TARGET, MAX_TARGET, '目标数量');
   const limit = number(value.limit, Math.max(DEFAULT_LIMIT, target), MAX_LIMIT, '最多验证数量');
   if (limit < target) throw Error('最多验证数量不能小于目标数量');
-  return {kinds: KINDS.filter(kind => kinds.includes(kind)), target, limit, replace: value.replace === true, filter: filterOptions(value.filter)};
+  const mode = value.mode === undefined ? 'balanced' : value.mode;
+  if (!['fast', 'balanced', 'stable'].includes(mode)) throw Error('验证模式无效');
+  return {mode, kinds: KINDS.filter(kind => kinds.includes(kind)), target, limit, replace: value.replace === true, filter: filterOptions(value.filter)};
 }
 // Conditions a verified node must also meet before it counts toward the target and is imported.
 // Empty means no condition: countries [] accepts every exit, null bounds accept every value.
@@ -76,12 +78,7 @@ function describeFilter(filter) {
 // Uses the system network like a subscription download: public addresses only, 2 MB cap, no redirects to private hosts.
 async function downloadList(url, signal) {
   signal.throwIfAborted();
-  const download = require('./subscription.cjs').downloadSubscription(url, {timeoutMs: 15000});
-  download.catch(() => {});
-  let onAbort;
-  const aborted = new Promise((_, reject) => { onAbort = () => reject(Error('已取消')); signal.addEventListener('abort', onAbort, {once: true}); });
-  try { return (await Promise.race([download, aborted])).text; }
-  finally { signal.removeEventListener('abort', onAbort); }
+  return (await require('./subscription.cjs').downloadSubscription(url, {timeoutMs: 10000, signal})).text;
 }
 function regionName(code) {
   try { const name = new Intl.DisplayNames(['zh-CN'], {type: 'region'}).of(code); return name && name !== code ? name : ''; }
@@ -129,7 +126,7 @@ class FreeNodes {
     if (free && !settings.replace && free.nodes.length - (free.excluded || []).length >= 3000) throw Error('免费节点源已满（3000 个），请先删除不用的节点');
     const id = crypto.randomUUID();
     this.abort = new AbortController();
-    this.state = {id, running: true, cancelling: false, stage: 'fetch', ...settings, startedAt: new Date().toISOString(), endedAt: null, sources: [], total: 0, checked: 0, usable: 0, plain: 0, encrypted: 0, filtered: 0, filteredBy: {region: 0, latency: 0, purity: 0}, result: null};
+    this.state = {id, running: true, cancelling: false, stage: 'fetch', ...settings, startedAt: new Date().toISOString(), endedAt: null, sources: [], round: 0, firstPassed: 0, retested: 0, stable: 0, total: 0, checked: 0, usable: 0, plain: 0, encrypted: 0, filtered: 0, filteredBy: {region: 0, latency: 0, purity: 0}, result: null};
     const conditions = describeFilter(settings.filter);
     controller.workspace.log('subscription', `开始获取免费节点：目标 ${settings.target} 个，最多验证 ${settings.limit} 个${conditions ? '；筛选：' + conditions : ''}`, 'INFO', null, {taskId: id});
     controller.emit();
@@ -165,74 +162,7 @@ class FreeNodes {
     const controller = this.controller, signal = this.abort.signal, state = this.state, found = [];
     let error = '';
     try {
-      const sources = chooseSources(settings.kinds);
-      state.sources = sources.map(source => ({name: source.name, state: 'loading', candidates: 0}));
-      this.changed();
-      const lists = await Promise.all(sources.map(async (source, index) => {
-        let nodes = [], loaded = false;
-        // Mirrors of the same file, tried in order; a mirror with unreadable content counts as failed.
-        for (const url of source.urls) {
-          if (signal.aborted) break;
-          try {
-            const text = await this.fetchText(url, signal);
-            await new Promise(resolve => setImmediate(resolve));
-            nodes = candidatesFrom(text, source);
-            loaded = true;
-            break;
-          } catch {}
-        }
-        state.sources[index] = {name: source.name, state: loaded ? 'ok' : signal.aborted ? 'cancelled' : 'failed', candidates: nodes.length};
-        this.changed();
-        return nodes;
-      }));
-      signal.throwIfAborted();
-      // Endpoints already in the library, including ones the user deleted from a source, are not verified again.
-      const known = controller.library.data.sources.flatMap(source => source.nodes.map(signature));
-      const picks = pickCandidates(lists, sources, settings.kinds, settings.limit, known);
-      state.total = picks.length;
-      state.stage = 'verify';
-      this.changed();
-      if (!picks.length) throw Error(state.sources.some(source => source.state === 'ok') ? '这批公开列表里没有新的候选节点，请稍后再试' : '公开节点列表全部下载失败，请检查网络后重试');
-      const onResult = (candidate, outcome) => {
-        state.checked++;
-        if (outcome.ok && found.length < settings.target) {
-          // A working node that misses the filter is counted, not imported.
-          const reason = rejection(outcome, settings.filter);
-          if (reason) {
-            state.filtered++;
-            state.filteredBy[reason]++;
-          } else {
-            found.push({candidate, ...outcome});
-            state.usable = found.length;
-            state[kindOf(outcome.node)]++;
-          }
-        }
-        this.changed();
-      };
-      // Up to this.parallel batches run at once, each through its own core; when one ends the next one starts.
-      // A batch that fails stops the others, and the run reports that failure.
-      const batches = [];
-      for (let offset = 0; offset < picks.length; offset += this.batchSize) batches.push(picks.slice(offset, offset + this.batchSize));
-      const halt = new AbortController(), running = AbortSignal.any([signal, halt.signal]);
-      let next = 0, broken = null;
-      await Promise.all(Array.from({length: Math.max(1, Math.min(this.parallel, batches.length))}, async () => {
-        while (!running.aborted && next < batches.length && found.length < settings.target) {
-          const batch = batches[next++];
-          try {
-            await this.verify(batch.map(node => ({node})), {
-              binary: controller.binary, root: path.join(controller.dir, 'diagnostic-runtime'), signal: running,
-              prepare: (node, cancel) => controller.nodeNetwork.prepare(node, cancel),
-              done: () => found.length >= settings.target,
-              onResult
-            });
-          } catch (failure) {
-            if (!broken && !signal.aborted) broken = failure;
-            halt.abort();
-          }
-        }
-      }));
-      signal.throwIfAborted();
-      if (broken) throw broken;
+      await require('./free-node-pipeline.cjs').scan(this, settings, found, rejection);
     } catch (failure) {
       if (!signal.aborted) error = require('./workspace.cjs').redact(failure?.safeDiagnostic || failure?.message || '获取免费节点失败').slice(0, 200);
     }
@@ -263,6 +193,7 @@ class FreeNodes {
       for (const [key, result] of results) if (result.sourceId === saved.id && (saved.replaced || gone.has(result.name))) results.delete(key);
       // The verification is itself a connectivity and exit-IP check, so it is recorded as one.
       const at = new Date().toISOString();
+      const records = [];
       saved.names.forEach((name, index) => {
         const item = found[index], base = {taskId: this.state.id, sourceId: saved.id, instanceId: null, name, at, ok: true};
         // With a located exit the record equals an exit-IP check, time zone included; otherwise it holds the country only.
@@ -278,9 +209,10 @@ class FreeNodes {
           const key = JSON.stringify([row.sourceId, row.name, row.kind]);
           results.delete(key);
           results.set(key, row);
-          history.record(row);
+          records.push(row);
         }
       });
+      history.recordMany(records);
       while (results.size > 500) results.delete(results.keys().next().value);
       controller.emit();
       return saved;

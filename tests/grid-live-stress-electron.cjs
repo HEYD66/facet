@@ -12,6 +12,44 @@ async function wait(fn,label,n=400){for(let i=0;i<n;i++){if(await fn())return;aw
 const ok=name=>{results.push(name);console.log('PASS '+name);};
 setTimeout(()=>app.exit(2),180000).unref();
 const page=n=>'<!doctype html><title>Live '+n+'</title><style>html,body{margin:0;height:100%;background:rgb(220,40,80)}#ticker{position:fixed;right:16px;bottom:16px;background:#fff;color:#111;padding:8px;font:14px system-ui}</style><div id="ticker">0</div><script>window.ticks=0;window.resizes=0;addEventListener("resize",()=>window.resizes++);function frame(){window.ticks++;document.querySelector("#ticker").textContent="'+n+': "+window.ticks;requestAnimationFrame(frame)}frame();</script>';
+async function checkMotion(win,c,ui){
+ try{
+  const viewport=c.grid.viewport;
+  const gap=await ui('(()=>{const rows=[...document.querySelectorAll(".grid-body")].map(x=>x.getBoundingClientRect());return [rows[0].y,rows[0].height,rows.find(row=>row.y>rows[0].y).y-rows[0].y]})()');
+  const source=(await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:0,height:0}})).find(s=>s.id===win.getMediaSourceId());assert(source);
+  win.webContents.session.setDisplayMediaRequestHandler((request,callback)=>callback({video:source}));
+  const content=win.getContentBounds();
+  const data=await ui(`(async()=>{
+   const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+   const video=document.createElement('video');video.srcObject=stream;await video.play();
+   const canvas=document.createElement('canvas');canvas.width=1;canvas.height=${viewport.height};const ctx=canvas.getContext('2d',{willReadFrequently:true});
+   const gap=${JSON.stringify(gap)},scale=video.videoWidth/${content.width},top=video.videoHeight-${content.height}*scale;
+   const framesSeen=[];
+   const e=document.querySelector('#content');
+   let done=false;function measure(){if(done)return;
+    ctx.drawImage(video,${viewport.x+75}*scale,top+${viewport.y}*scale,2,canvas.height*scale,0,0,1,canvas.height);
+    const bitmap=ctx.getImageData(0,0,1,canvas.height).data;
+    const red=y=>bitmap[y*4]>170&&bitmap[y*4+1]<100&&bitmap[y*4+2]<130;
+    for(let y=3;y<canvas.height-5;y++)if(red(y)&&!red(y-1)&&red(y+4)){
+     const raw=gap[0]-y-${viewport.y},actual=raw+Math.round((e.scrollTop-raw)/gap[2])*gap[2];
+     framesSeen.push([Math.round(e.scrollTop),Math.round(actual)]);break;
+    }
+    video.requestVideoFrameCallback(measure);
+   }
+   video.requestVideoFrameCallback(measure);
+   try{
+    for(let i=0;i<=300;i++){await new Promise(requestAnimationFrame);e.scrollTop=i;}
+    return framesSeen;
+   }finally{done=true;stream.getTracks().forEach(t=>t.stop());e.scrollTop=0;}
+  })()`);
+  const offsets=data.map(([dom,native])=>Math.abs(dom-native)).sort((a,b)=>a-b);
+  const positions=new Set(data.map(row=>row[1])).size;
+  measurements.motion={positions,frames:data.length,offsetP90:offsets[Math.floor(offsets.length*.9)]};
+  assert(positions>10,'native pages must move during continuous input');
+  assert(measurements.motion.offsetP90<120,'native page edges must track the grid during drag');
+  ok('Composited live pages move throughout the drag');
+ }finally{win.webContents.session.setDisplayMediaRequestHandler(null);}
+}
 app.whenReady().then(async()=>{
  try{
   server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(page(Number(req.url.slice(1))||0));});
@@ -29,7 +67,7 @@ app.whenReady().then(async()=>{
   await wait(()=>ui('typeof current==="function"&&!!current()'),'renderer');
   await Promise.all(ids.map(id=>c.start(id)));
   await wait(()=>ids.every((id,i)=>c.runtimes.get(id)?.view?.webContents.getURL()===base+(i+1)&&!c.runtimes.get(id).view.webContents.isLoading()),'all pages loaded',1600);
-  await ui("gridPrefs.mode='live';gridPrefs.cols=3;route('grid')");
+  await ui("gridPrefs.mode='live';gridPrefs.cols=" + (count===9?2:3) + ";route('grid')");
   await wait(()=>c.gridCanvas&&ids.every(id=>c.runtimes.get(id)?.gridApplied?.visible),'native live views');
   await sleep(400);
   assert.equal(await ui('document.querySelectorAll(".grid-tile").length'),count);
@@ -38,22 +76,73 @@ app.whenReady().then(async()=>{
   ok(count+' real pages loaded from HTTP and persisted configurations; no thumbnails or polling');
   const probe=()=>Promise.all(ids.map(id=>c.runtimes.get(id).view.webContents.executeJavaScript('({ticks:window.ticks,resizes:window.resizes,w:innerWidth,h:innerHeight})')));
   const before=await probe();let viewMoves=0,metricsWrites=0,canvasMoves=0,fullLayouts=0,scrollMessages=0,maxScrollBytes=0,runtimeIterations=0;
+  const applied=[];
   const setGrid=c.setGrid.bind(c),scrollGrid=c.scrollGrid.bind(c),iterate=c.runtimes[Symbol.iterator].bind(c.runtimes);
-  c.setGrid=g=>{fullLayouts++;return setGrid(g);};c.scrollGrid=message=>{scrollMessages++;maxScrollBytes=Math.max(maxScrollBytes,Buffer.byteLength(JSON.stringify(message)));return scrollGrid(message);};
+  c.setGrid=g=>{fullLayouts++;return setGrid(g);};c.scrollGrid=message=>{scrollMessages++;maxScrollBytes=Math.max(maxScrollBytes,Buffer.byteLength(JSON.stringify(message)));const result=scrollGrid(message);applied.push({top:message.scrollTop,time:Date.now()});return result;};
   c.runtimes[Symbol.iterator]=function(){runtimeIterations++;return iterate();};
   await ui('(()=>{window.gridTileReads=0;window.gridPositionSends=0;const queue=gridQueue;gridQueue=function(action,payload){if(action==="grid-scroll")window.gridPositionSends++;return queue(action,payload);};const read=Element.prototype.getBoundingClientRect;Element.prototype.getBoundingClientRect=function(){if(this.classList.contains("grid-body"))window.gridTileReads++;return read.call(this);};})()');
   for(const id of ids){const v=c.runtimes.get(id).view,original=v.setBounds.bind(v);v.setBounds=b=>{viewMoves++;return original(b);};const dbg=v.webContents.debugger,send=dbg.sendCommand.bind(dbg);dbg.sendCommand=(method,...args)=>{if(method==='Emulation.setDeviceMetricsOverride')metricsWrites++;return send(method,...args);};}
-  const move=c.gridCanvas.setBounds.bind(c.gridCanvas);c.gridCanvas.setBounds=b=>{canvasMoves++;return move(b);};
-  const timing=await ui('(async()=>{const e=document.querySelector("#content"),max=e.scrollHeight-e.clientHeight;if(max<=0)throw Error("No scroll range");const intervals=[];let last=performance.now();for(let i=0;i<90;i++){await new Promise(requestAnimationFrame);const now=performance.now();intervals.push(now-last);last=now;e.scrollTop=Math.round(max*(i<45?i/44:(89-i)/44));e.dispatchEvent(new Event("scroll"));}return {max,intervals};})()');
-  await wait(()=>c.grid.scrollTop===0,'scroll returned');await sleep(300);
+  const moveTimes=[];
+  const move=c.gridCanvas.setBounds.bind(c.gridCanvas);
+  c.gridCanvas.setBounds=(b,options)=>{
+   canvasMoves++;
+   const start=performance.now();
+   move(b,options);
+   moveTimes.push(performance.now()-start);
+  };
+  const timing=await ui(`(async()=>{
+   const e=document.querySelector("#content"),max=e.scrollHeight-e.clientHeight;
+   if(max<=0)throw Error("No scroll range");
+   const intervals=[],samples=[];
+   let last=performance.now();
+   for(let i=0;i<180;i++){
+    await new Promise(requestAnimationFrame);
+    const now=performance.now();intervals.push(now-last);last=now;
+    // Even positions down and odd positions up distinguish the two passes without changing the IPC payload.
+    e.scrollTop=i===179?0:2*Math.floor(max*(i<90?i:179-i)/178)+(i>=90?1:0);
+    const top=Math.round(e.scrollTop);
+    if(top!==gridSentScroll)samples.push({top,time:Date.now()});
+    e.dispatchEvent(new Event("scroll"));
+   }
+   return {max,intervals,samples};
+  })()`);
+  await wait(()=>applied.at(-1)?.top===0&&c.grid.scrollTop===0&&c.gridCanvas.getBounds().y===0,'scroll returned');await sleep(300);
   const after=await probe();
   const tileReads=await ui('window.gridTileReads');c.runtimes[Symbol.iterator]=iterate;
-  measurements.scroll={fullLayouts,positionSends:await ui('window.gridPositionSends'),scrollMessages,maxScrollBytes,runtimeIterations,tileReads,viewMoves,metricsWrites,canvasMoves,max:timing.max,rafP50:timing.intervals.toSorted((a,b)=>a-b)[45],rafP95:timing.intervals.toSorted((a,b)=>a-b)[85],before,after,tickDeltas:after.map((v,i)=>v.ticks-before[i].ticks)};
+  const delays=timing.samples.map(({top,time})=>applied.find(p=>p.top===top&&p.time>=time)?.time-time).filter(Number.isFinite).sort((a,b)=>a-b);
+  const durations=moveTimes.toSorted((a,b)=>a-b);
+  const intervals=applied.slice(1).map((p,i)=>p.time-applied[i].time).sort((a,b)=>a-b);
+  const percentile=(values,fraction)=>values[Math.floor(values.length*fraction)];
+  measurements.scroll={
+   moveP50:percentile(durations,.5),moveP95:percentile(durations,.95),
+   gapP50:percentile(intervals,.5),gapP95:percentile(intervals,.95),
+   settleMs:applied.at(-1).time-timing.samples.at(-1).time,samples:delays.length,applyP50:delays[Math.floor(delays.length*.50)],applyP95:delays[Math.floor(delays.length*.95)],fullLayouts,positionSends:await ui('window.gridPositionSends'),scrollMessages,maxScrollBytes,runtimeIterations,tileReads,viewMoves,metricsWrites,canvasMoves,max:timing.max,rafP50:timing.intervals.toSorted((a,b)=>a-b)[90],rafP95:timing.intervals.toSorted((a,b)=>a-b)[171],before,after,tickDeltas:after.map((v,i)=>v.ticks-before[i].ticks)};
   assert.equal(fullLayouts,0,'scroll must not resend the instance layout');assert.equal(tileReads,0,'scroll must not read per-tile DOM geometry');assert.equal(runtimeIterations,0,'scroll must not iterate runtime instances');assert(scrollMessages>20&&maxScrollBytes<100,'constant size position messages');
   assert.equal(viewMoves,0,'scroll must not move/resize individual native pages');assert.equal(metricsWrites,0,'scroll must not change webpage viewport');assert(canvasMoves>20,'real native scroll updates');
   assert(after.every((v,i)=>v.w===before[i].w&&v.h===before[i].h&&v.resizes===before[i].resizes),'stable page layout while scrolling');
   assert(after.every((v,i)=>v.ticks>before[i].ticks),'all pages continue animating');
   ok('Scroll performs no tile DOM reads, full layouts, runtime iteration, page bounds writes or viewport overrides; messages stay under 100 bytes');
+  if(process.env.FACET_GRID_DRAG==='1'){
+   const bar=await ui('(()=>{const e=document.querySelector("#content"),r=e.getBoundingClientRect();return {x:Math.floor(r.right-4),y:Math.round(r.top+32),distance:Math.round(e.clientHeight*(1-e.clientHeight/e.scrollHeight)*.8)}})()');
+   const mouse=(type,y)=>win.webContents.sendInputEvent({type,x:bar.x,y,button:'left',clickCount:1,modifiers:type==='mouseMove'?['leftButtonDown']:[]});
+   win.focus();await sleep(100);
+   mouse('mouseDown',bar.y);
+   for(let i=1;i<=36;i++){mouse('mouseMove',bar.y+Math.round(bar.distance*i/36));await sleep(12);}
+   mouse('mouseUp',bar.y+bar.distance);
+   await wait(()=>c.grid.scrollTop>timing.max*.5,'drag scrollbar');
+   await sleep(150);
+   const target=await ui('Math.round(document.querySelector("#content").scrollTop)');
+   assert.equal(c.gridCanvas.getBounds().y,-target);
+   ok('Mouse drag aligned the native canvas at '+target+' of '+timing.max);
+  }
+  if(process.env.FACET_GRID_MOTION==='1'){
+   // Sample the red page edge in the composed test window. A fast enqueue alone
+   // cannot prove that successive native positions actually reached the screen.
+   await ui('document.querySelector("#content").scrollTop=0');
+   await wait(()=>c.gridCanvas.getBounds().y===0,'top before motion probe');
+   await checkMotion(win,c,ui);
+   await wait(()=>c.gridCanvas.getBounds().y===0,'top after motion probe');
+  }
   const stable=c.grid.scrollTop;assert.equal(c.scrollGrid({revision:c.grid.revision-1,scrollTop:10}),false);assert.equal(c.scrollGrid({revision:c.grid.revision,scrollTop:NaN}),false);assert.equal(c.grid.scrollTop,stable);
   await ui('(async()=>{while(gridInFlight)await new Promise(requestAnimationFrame);gridInFlight=true;const e=document.querySelector("#content");for(let i=1;i<=30;i++){e.scrollTop=i;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);}if(gridPending?.action!=="grid-scroll"||gridPending.payload.scrollTop!==30)throw Error("Latest scroll not retained");gridInFlight=false;gridFlush();})()');
   await wait(()=>c.grid.scrollTop===30,'coalesced latest scroll');
@@ -83,9 +172,9 @@ app.whenReady().then(async()=>{
   ok('Resizing the window keeps all native pages aligned with their grid bodies');
   await ui("document.querySelector('#content').scrollTop=0");await wait(()=>c.grid.scrollTop===0,'top before saver');
   await ui("document.querySelector('[data-grid-mode=saver]').click()");await wait(()=>ids.filter(id=>c.runtimes.get(id).view.getVisible()).length===1,'saver focus');
-  assert(ids.every(id=>c.runtimes.get(id).view.webContents.getBackgroundThrottling()));assert.equal(await ui('document.querySelectorAll(".grid-thumb").length'),count);
+  assert(ids.every(id=>!c.runtimes.get(id).view.webContents.getBackgroundThrottling()));assert.equal(await ui('document.querySelectorAll(".grid-thumb").length'),count);
   await ui("document.querySelector('[data-grid-mode=live]').click()");await wait(()=>ids.every(id=>c.runtimes.get(id).view.getVisible()&&!c.runtimes.get(id).view.webContents.getBackgroundThrottling()),'live restored');
-  ok('Saver retains thumbnails and background throttling; live restores every native page');
+  ok('Thumbnail layout keeps pages unthrottled; live restores every native page');
   await ui('(async()=>{while(gridInFlight)await new Promise(requestAnimationFrame);gridInFlight=true;gridSendLayout(true);await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);route("browser",'+JSON.stringify(ids[0])+');if(gridPending!==null)throw Error("Old grid layout retained after leaving");gridInFlight=false;gridFlush();})()');
   await wait(()=>!c.grid&&c.runtimes.get(ids[0]).view.getVisible(),'return to browser');assert.equal(c.gridCanvas,null);assert(!c.runtimes.get(ids[0]).gridParent);
   // 普通浏览页默认关闭后台节流（见 docs/NAVIGATION-BACKGROUND.md）；离开宫格不得保留省资源模式的节流。

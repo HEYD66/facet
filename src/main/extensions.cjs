@@ -84,8 +84,7 @@ class InstanceExtensions{
  }
  // A panel can cover/defocus the page. Keep its IntersectionObserver and rendering alive
  // while the extension is operating; closing the last panel restores the chosen mode.
- const page=r.view?.webContents;if(page){if(r.extensionPanelThrottle===undefined)r.extensionPanelThrottle=page.getBackgroundThrottling();require('./background-rendering.cjs').setThrottling(r,false);}
- win.on('closed',()=>{if(cleanupAnchor)try{cleanupAnchor();}catch{}if(this.anchoredPopup?.win===win)this.anchoredPopup=null;r.extensionWindows.delete(win);if(!r.extensionWindows.size&&r.extensionPanelThrottle!==undefined){require('./background-rendering.cjs').setThrottling(r,this.c.grid?this.c.grid.mode!=='live':r.extensionPanelThrottle);delete r.extensionPanelThrottle;}});
+ win.on('closed',()=>{if(cleanupAnchor)try{cleanupAnchor();}catch{}if(this.anchoredPopup?.win===win)this.anchoredPopup=null;r.extensionWindows.delete(win);});
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));const guard=(event,target)=>{if(!target.startsWith('chrome-extension://'+loaded.id+'/'))event.preventDefault();};win.webContents.on('will-navigate',guard);win.webContents.on('will-redirect',guard);
  try{await win.loadURL(url);if(sizing)await sizing.ready;if(!win.isDestroyed()&&r.status==='running'&&(!anchor||this.anchoredPopup?.win===win))win.show();}catch{if(this.anchoredPopup?.win===win)this.closeAnchoredPopup('error');else if(!win.isDestroyed())win.destroy();throw Error('扩展界面未能打开；请检查扩展兼容性');}}
 }

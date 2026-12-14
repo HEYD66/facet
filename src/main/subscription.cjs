@@ -29,7 +29,7 @@ function subscriptionURL(value) {
 }
 
 async function downloadSubscription(value, {
-  maxBytes = 2 * 1024 * 1024, timeoutMs = 20000, maxRedirects = 3, allowPrivateHosts = false, onStage
+  maxBytes = 2 * 1024 * 1024, timeoutMs = 20000, maxRedirects = 3, allowPrivateHosts = false, onStage, signal
 } = {}) {
   const initial = subscriptionURL(value);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 2 * 1024 * 1024 ||
@@ -38,7 +38,10 @@ async function downloadSubscription(value, {
     throw safeError('订阅下载限制参数无效');
   }
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const cancel = () => abort.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, {once: true});
+  const timer = setTimeout(cancel, timeoutMs);
   const started=Date.now(),report=value=>{try{onStage?.({...value,elapsedMs:Date.now()-started});}catch{}};
 
   async function one(url) {
@@ -151,6 +154,6 @@ async function downloadSubscription(value, {
     if (abort.signal.aborted) throw safeError('订阅下载超时，原配置未改变');
     if (error.subscriptionSafe) throw error;
     throw downloadError(error);
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
 }
 module.exports = { downloadSubscription, subscriptionURL };

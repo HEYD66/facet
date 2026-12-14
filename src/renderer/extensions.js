@@ -71,6 +71,9 @@ function extensionBuiltinSectionHTML(){
 }
 function extensionPage(){
  pruneExtensionPending();
+ // Only carry the scroll offset across redraws of the same open picker.
+ const picker=extensionPopFor&&$('#content .ext-pop-list');
+ const pickerTop=picker&&picker.closest('[data-extension-card]')?.dataset.extensionCard===extensionPopFor?picker.scrollTop:0;
  const rows=state.extensions||[],focus=document.activeElement,searching=focus?.id==='extSearch',caret=searching?[focus.selectionStart,focus.selectionEnd]:null,key=focus?.dataset?.extension?[focus.dataset.extension,focus.dataset.extensionId||'',focus.dataset.instanceId||'',focus.dataset.kind||'']:null;
  if(extensionDetailId&&!rows.some(r=>r.id===extensionDetailId))extensionDetailId=null;
  if(extensionPopFor&&!rows.some(r=>r.id===extensionPopFor))extensionPopFor=null;
@@ -80,6 +83,10 @@ function extensionPage(){
   ${extensionBuiltinSectionHTML()}
   <h4 class="ext-grid-title">所有扩展程序 <small>${rows.length}</small></h4><div class="ext-grid" id="extGrid">${extensionGridHTML(rows)}</div><p class="actions-note">只安装可信来源。扩展可读取或修改其权限范围内的网页；停用会重新加载网页以清除残留内容脚本，扩展已保存的数据会保留。</p>`}</section>`;
  positionExtensionPop();
+ if(pickerTop){
+  const list=$('#content .ext-pop-list');
+  if(list)list.scrollTop=pickerTop;
+ }
  if(searching){const s=$('#extSearch');if(s){s.focus({preventScroll:true});try{s.setSelectionRange(...caret);}catch{}}}
  else if(key){const el=[...document.querySelectorAll('#content [data-extension]')].find(b=>b.dataset.extension===key[0]&&(b.dataset.extensionId||'')===key[1]&&(b.dataset.instanceId||'')===key[2]&&(b.dataset.kind||'')===key[3]);if(el&&!el.disabled)el.focus({preventScroll:true});}
 }

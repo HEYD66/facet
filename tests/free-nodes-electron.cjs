@@ -16,7 +16,7 @@ const ui = script => win.webContents.executeJavaScript(script);
 async function wait(check, label, tries = 400) { for (let i = 0; i < tries; i++) { if (await check()) return; await sleep(50); } throw Error('Timeout ' + label); }
 const pass = name => { results.push(name); console.log('PASS ' + name); };
 // Screenshots are evidence for a human reader; a failed capture must not hide the assertions.
-const shot = async name => { try { await ui('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))'); await sleep(200); fs.writeFileSync(path.join(out, name), (await win.webContents.capturePage()).toPNG()); } catch (error) { console.log('SKIP screenshot ' + name + ': ' + error.message); } };
+const shot = async name => { if (real) return; try { await ui('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))'); await sleep(200); fs.writeFileSync(path.join(out, name), (await win.webContents.capturePage()).toPNG()); } catch (error) { console.log('SKIP screenshot ' + name + ': ' + error.message); } };
 const text = selector => ui(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`);
 const click = selector => ui(`document.querySelector(${JSON.stringify(selector)}).click()`);
 const setValue = (selector, value) => ui(`document.querySelector(${JSON.stringify(selector)}).value=${JSON.stringify(value)}`);
@@ -62,6 +62,8 @@ app.whenReady().then(async () => {
     await click('[data-lib="free-nodes"]');
     await wait(() => ui(`!!document.querySelector('#freeNodesForm')`), 'dialog');
     assert.deepEqual(await ui(`[document.querySelector('#freeNodesTarget').value,document.querySelector('#freeNodesLimit').value,document.querySelector('#freeNodesPlain').checked,document.querySelector('#freeNodesEncrypted').checked,document.querySelector('#freeNodesReplace').checked,document.querySelector('#freeNodesProgress').hidden]`), ['30', '400', true, true, false, true]);
+    assert.equal(await ui("document.querySelector('#freeNodesMode').value"), 'balanced');
+    if (!real) await setValue('#freeNodesMode', 'stable');
     assert.match(await text('#modal .guide'), /不要用免费节点登录重要账号/);
     await shot('dialog-initial.png');
     pass('Proxy management offers the dialog with defaults and the risk notice');
@@ -116,6 +118,7 @@ app.whenReady().then(async () => {
     if (controller.freeNodes.snapshot().running) assert.match(await text('[data-free-nodes-label]'), /正在获取免费节点 \d+ \/ \d+/);
     await wait(() => !controller.freeNodes.snapshot().running, 'task finished', real ? 4000 : 400);
     const finished = controller.freeNodes.snapshot();
+    assert.equal(finished.mode, real ? 'balanced' : 'stable');
     assert.equal(finished.result.error, '');
     if (!real) assert.equal(finished.result.imported, 9);
     assert(finished.result.imported > 0, 'imported ' + finished.result.imported);
@@ -127,7 +130,7 @@ app.whenReady().then(async () => {
     const source = snapshot.library.find(item => item.free);
     assert.deepEqual([source.name, source.subscription, source.nodes.length, snapshot.freeNodes.result.sourceId], ['免费节点', false, finished.result.imported, source.id]);
     for (const node of source.nodes) {
-      assert.deepEqual([node.evidence.latencyStatus, node.evidence.ipStatus], ['success', 'success'], node.name);
+      assert.deepEqual([node.evidence.latencyStatus, node.evidence.ipStatus], ['success', 'success'], real ? 'public node' : node.name);
       assert(Number.isFinite(node.evidence.latencyMs) && node.evidence.ip);
     }
     if (!real) assert(source.nodes.every(node => ZONES[node.evidence.locale?.countryCode] === node.evidence.locale.timezone));
@@ -138,6 +141,9 @@ app.whenReady().then(async () => {
     assert(selection.length === source.nodes.length && selection.every(row => row.available), 'verified nodes count as recently connected');
     const stored = JSON.parse(fs.readFileSync(path.join(root, 'proxy-library.json'), 'utf8')).sources.find(item => item.free);
     assert.equal(stored.nodes.length, finished.result.imported);
+    assert.equal(finished.stable, finished.result.imported);
+    const stats = JSON.parse(fs.readFileSync(path.join(root, 'free-node-stats.json'), 'utf8'));
+    assert.equal(Object.values(stats).flatMap(days => Object.values(days)).reduce((n, row) => n + row.survived, 0), finished.stable);
     pass('Verified nodes are stored in the free source with connectivity and exit-IP records');
 
     // A new instance on a free node takes language and time zone from that record, with nothing left to confirm.
@@ -216,6 +222,15 @@ app.whenReady().then(async () => {
         assert.deepEqual([state.freeNodes.stage, state.freeNodes.result.imported, state.freeNodes.result.error, state.freeNodes.result.sourceId], ['done', 2, '', source.id]);
         assert.equal(state.library.find(item => item.id === source.id).nodes.length, 14);
         assert.deepEqual((await call({action: 'library-free-cancel'})).value, {cancelled: false});
+        for (const route of ['instances', 'targets']) {
+          const response = await fetch('http://127.0.0.1:' + info.apiPort + '/v1/' + route, {headers: {Authorization: 'Bearer ' + info.token}});
+          const data = await response.json();
+          assert(data.ok && Array.isArray(data.value));
+          if (route === 'targets') assert.equal(data.value.length, 0);
+          else assert.equal(data.value.length, state.instances.length);
+        }
+        const disk = JSON.parse(fs.readFileSync(path.join(root, 'proxy-library.json'), 'utf8'));
+        assert.equal(disk.sources.find(item => item.free).nodes.length, 14);
       } finally { await api.stop(); }
       pass('The local HTTP API starts a task and reports it through snapshot');
     }

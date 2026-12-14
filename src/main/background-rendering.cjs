@@ -3,13 +3,34 @@
 // or a new RenderWidget, even though getBackgroundThrottling() remains false.
 // Reapply that same native policy; never replace the page's animation functions.
 function resume(contents) {
- if (!contents || contents.isDestroyed() || contents.getBackgroundThrottling()) return;
+ if (!contents || contents.isDestroyed()) return;
  contents.setBackgroundThrottling(false);
 }
-// Policy belongs to every loaded tab, including tabs hidden before leaving grid.
-function setThrottling(runtime, throttle) {
- const contents=new Set([runtime.view?.webContents,...[...(runtime.tabs?.values()||[])].map(tab=>tab.view?.webContents)]);
- for(const page of contents)if(page&&!page.isDestroyed()&&page.getBackgroundThrottling()!==throttle)page.setBackgroundThrottling(throttle);
+function setPageVisible(view,visible){
+ if(!view||view.webContents.isDestroyed())return;
+ view.setVisible(visible);
+ resume(view.webContents);
+}
+// Viz can throttle undrawn surfaces independently of backgroundThrottling.
+// Keep a minimal compositor consumer on the tab's existing debugger session.
+// Skip frames in Chromium before encoding, never subscribe to native bitmaps.
+// A debugger session is scoped to one WebContents and ends on its destruction.
+async function keepDrawing(contents){
+ if(process.platform!=='win32'||contents.isDestroyed())return;
+ const session=contents.debugger;
+ if(!session.isAttached())return;
+ const guard=(_event,method,_params,sessionId)=>{
+  if(sessionId||method!=='Page.screencastFrame')return;
+  session.removeListener('message',guard);
+  session.sendCommand('Page.stopScreencast').catch(()=>{});
+ };
+ session.on('message',guard);
+ try{
+  await session.sendCommand('Page.startScreencast',{maxWidth:2,maxHeight:2,everyNthFrame:2147483647});
+ }catch(error){
+  session.removeListener('message',guard);
+  throw error;
+ }
 }
 function restoreViewport(window,runtime,tab){
  const view=tab?.view,contents=view?.webContents;
@@ -30,6 +51,7 @@ function install(window, runtimes) {
   if (window.isDestroyed()) return;
   resume(window.webContents);
   for (const runtime of runtimes.values()) {
+   for (const popup of runtime.popups || []) if (!popup.isDestroyed()) resume(popup.webContents);
    for (const tab of runtime.tabs?.values() || []) {
     const contents=tab.view?.webContents;
     resume(contents);
@@ -43,4 +65,4 @@ function install(window, runtimes) {
  const dispose=() => {clearTimeout(pending);for(const event of events)window.removeListener(event,changed);window.removeListener('closed',dispose);};
  window.once('closed',dispose);return dispose;
 }
-module.exports={resume,install,setThrottling,scheduleViewportRestore};
+module.exports={resume,install,scheduleViewportRestore,setPageVisible,keepDrawing};

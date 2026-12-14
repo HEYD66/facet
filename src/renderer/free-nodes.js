@@ -66,17 +66,18 @@ function freeNodesCountries(text) {
   return { codes, unknown };
 }
 function freeNodesStatus(job) {
-  if (!job.running) return freeNodesSummary(job);
+  const detail = '第 ' + job.round + ' 轮 · 初测通过 ' + job.firstPassed + (job.mode === 'fast' ? '' : ' · 复测通过 ' + job.stable + '/' + job.retested);
+  if (!job.running) return freeNodesSummary(job) + ' · ' + detail + (job.scoreSaveFailed ? ' · 来源评分未保存' : '');
   if (job.cancelling) return `正在停止… 已找到 ${job.usable} 个`;
-  if (job.stage === 'fetch') return `正在下载公开列表 ${job.sources.filter(source => source.state !== 'loading').length} / ${job.sources.length}…`;
+  if (job.stage === 'fetch') return `第 ${job.round} 轮 · 正在下载公开列表 ${job.sources.filter(source => source.state !== 'loading').length} / ${job.sources.length}…`;
   if (job.stage === 'save') return `正在保存 ${job.usable} 个节点…`;
-  return `正在验证 ${job.checked} / ${job.total} 个候选 · 已找到 ${job.usable} / ${job.target} 个（公开代理 ${job.plain} · 加密节点 ${job.encrypted}）${job.filtered ? ` · 不符合筛选 ${job.filtered} 个` : ''}`;
+  return `${detail} · 已验证 ${job.checked} 个候选 · 已找到 ${job.usable} / ${job.target} 个（公开代理 ${job.plain} · 加密节点 ${job.encrypted}）${job.filtered ? ` · 不符合筛选 ${job.filtered} 个` : ''}`;
 }
 function freeNodesProgress(job) {
   if (!job.running) return 1;
   if (job.stage === 'fetch') return job.sources.length ? 0.1 * job.sources.filter(source => source.state !== 'loading').length / job.sources.length : 0;
   if (job.stage === 'save') return 1;
-  return 0.1 + 0.9 * Math.min(1, Math.max(job.target ? job.usable / job.target : 0, job.total ? job.checked / job.total : 0));
+  return 0.1 + 0.9 * Math.min(1, Math.max(job.target ? job.usable / job.target : 0, job.limit ? job.checked / job.limit : 0));
 }
 function freeNodesRegionsHTML(entry, locked) {
   const off = locked ? ' disabled' : '';
@@ -123,11 +124,12 @@ function openFreeNodes() {
   const job = state.freeNodes, kinds = job?.kinds || ['plain', 'encrypted'], filter = job?.filter || {};
   modal.freeNodes = { starting: false, sources: '', countries: [...(filter.countries || [])], regionsHTML: '' };
   $('#modal').classList.add('proxy-entry-modal', 'free-nodes-modal');
-  $('#modal').innerHTML = `<div class="modal-head"><div><h2 id="modalTitle">获取免费节点</h2><div class="actions-note">从公开列表找能用的节点，验证通过后导入“免费节点”源。${freeNodesHelp('怎么验证的', '从公开列表下载候选节点，逐个通过内置 Mihomo 访问 HTTPS 并取得出口 IP，验证通过的才导入“免费节点”源。通过的节点会顺带查一次出口地区、时区和纯净度，查不到不影响导入。')}</div></div><button class="icon-btn" data-action="modal-close" aria-label="关闭">×</button></div>
+  $('#modal').innerHTML = `<div class="modal-head"><div><h2 id="modalTitle">获取免费节点</h2><div class="actions-note">从公开列表找能用的节点，验证通过后导入“免费节点”源。${freeNodesHelp('怎么验证的', '按近七天表现分轮下载，边下载边通过 Mihomo 验证 HTTPS 出口。均衡和稳定模式每隔两秒重新连接，须全部成功，延迟按最慢一次计算。通过的节点会顺带查一次出口地区、时区和纯净度，查不到不影响导入。')}</div></div><button class="icon-btn" data-action="modal-close" aria-label="关闭">×</button></div>
   <div class="guide free-nodes-risk">免费节点来源不明，别用来登录重要账号。${freeNodesHelp('风险说明', '免费节点由身份不明的第三方运营，存活时间短，速度和稳定性没有保证。公开 HTTP / SOCKS5 代理不加密，对方能看到并改动未加密的流量。请不要用免费节点登录重要账号。')}</div>
   <form id="freeNodesForm"><div class="free-nodes-layout">
   <section class="free-nodes-col" aria-label="获取设置"><span class="entry-label">节点类型</span><div class="free-nodes-kinds"><label><input type="checkbox" id="freeNodesPlain" ${kinds.includes('plain') ? 'checked' : ''}> 公开 HTTP / SOCKS5 代理</label><label><input type="checkbox" id="freeNodesEncrypted" ${kinds.includes('encrypted') ? 'checked' : ''}> 加密协议节点（SS、VMess、VLESS、Trojan 等）</label></div>
   <div class="proxy-field-grid"><label class="field"><span>要找到的节点数（1–500）</span><input id="freeNodesTarget" inputmode="numeric" maxlength="3" autocomplete="off" value="${esc(job?.target || 30)}"></label><label class="field"><span>最多验证的候选数（1–2000）</span><input id="freeNodesLimit" inputmode="numeric" maxlength="4" autocomplete="off" value="${esc(job?.limit || 400)}"></label></div>
+  <label class="field"><span>验证模式</span><select id="freeNodesMode"><option value="fast" ${job?.mode === 'fast' ? 'selected' : ''}>极速 · 1 次</option><option value="balanced" ${!job?.mode || job.mode === 'balanced' ? 'selected' : ''}>均衡 · 2 次</option><option value="stable" ${job?.mode === 'stable' ? 'selected' : ''}>稳定 · 3 次</option></select></label>
   <label class="free-nodes-replace"><input type="checkbox" id="freeNodesReplace" ${job?.replace ? 'checked' : ''}> 找到新节点后清空原有免费节点（默认保留原有的，只追加）</label></section>
   <section class="free-nodes-col" aria-label="筛选"><div class="free-nodes-filter-head"><span class="entry-label">筛选</span><span class="free-nodes-hint">只导入符合条件的节点，不填就不限</span>${freeNodesHelp('判断依据', '纯净度同时问 IPPure 和 ip-api.com，优先用 IPPure 的结论。ip-api.com 只看是不是机房或代理，不给系数，也不判断原生，所以设了系数上限或只要原生时，只有 IPPure 回答过的节点能通过；只要住宅时两家的判断都算。两家都没查到的节点会被跳过。条件越严，需要验证的候选越多，建议同时调大“最多验证的候选数”。')}</div>
   <div class="free-region" role="group" aria-labelledby="freeNodesRegionTitle"><span class="free-region-title" id="freeNodesRegionTitle">出口地区（可多选）</span>
@@ -152,7 +154,7 @@ function paintFreeNodes() {
   const entry = modal?.freeNodes;
   if (!entry || !$('#freeNodesForm')) return;
   const job = state.freeNodes, running = !!job?.running, locked = running || entry.starting;
-  for (const id of ['freeNodesPlain', 'freeNodesEncrypted', 'freeNodesTarget', 'freeNodesLimit', 'freeNodesReplace', 'freeNodesCountries', 'freeNodesLatency', 'freeNodesScore', 'freeNodesResidential', 'freeNodesNative']) $('#' + id).disabled = locked;
+  for (const id of ['freeNodesPlain', 'freeNodesEncrypted', 'freeNodesTarget', 'freeNodesLimit', 'freeNodesMode', 'freeNodesReplace', 'freeNodesCountries', 'freeNodesLatency', 'freeNodesScore', 'freeNodesResidential', 'freeNodesNative']) $('#' + id).disabled = locked;
   $('[data-free-region="add"]').disabled = locked;
   paintFreeNodesRegions(locked);
   const start = $('[data-free-nodes="start"]'), stop = $('[data-free-nodes="stop"]'), view = $('[data-free-nodes="view"]');
@@ -191,7 +193,7 @@ async function startFreeNodes() {
   entry.starting = true;
   paintFreeNodes();
   try {
-    await request('library-free-start', { kinds, target, limit, replace: $('#freeNodesReplace').checked, filter });
+    await request('library-free-start', { kinds, target, limit, mode: $('#freeNodesMode').value, replace: $('#freeNodesReplace').checked, filter });
     state = await request('snapshot');
     if (state.freeNodes?.running) freeNodesWatched = state.freeNodes.id;
   } catch (failure) {
@@ -244,4 +246,4 @@ bridge?.onState(next => {
   }
   paintFreeNodes();
   paintFreeNodesButton();
-});
+},['freeNodes']);

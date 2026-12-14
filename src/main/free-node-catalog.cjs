@@ -34,7 +34,7 @@ const jsonList = scheme => text => {
   return lines.join('\n');
 };
 // Chosen on 2026-11-11 by verifying a sample of each of 328 public list files from a mainland China network; these
-// had at least a tenth of their candidates working. "strong" lists had over 40% and are used in every run. "mixed"
+// had at least a tenth of their candidates working. "strong" lists had over 40% and get a higher initial score. "mixed"
 // lists carry TLS-wrapped HTTP proxies alongside encrypted protocols, so they are fetched for either kind.
 const catalog = [
   {id: 'ssrsub', kind: 'mixed', strong: true, name: 'ssrsub', urls: github('ssrsub/ssr', 'master', 'clash.yaml')},
@@ -109,7 +109,7 @@ const catalog = [
   {id: 'gxyandy', kind: 'encrypted', name: 'gxyandy', urls: github('gxyandy/FreeProxiesSubscribeForClash', 'main', 'abshare/abshare')}
 ];
 const KINDS = ['plain', 'encrypted'];
-const sourcesPerRun = 22;
+
 
 function shuffle(items, random = Math.random) {
   for (let index = items.length - 1; index > 0; index--) {
@@ -117,11 +117,6 @@ function shuffle(items, random = Math.random) {
     [items[index], items[other]] = [items[other], items[index]];
   }
   return items;
-}
-// Every run uses the strong lists and a different random handful of the rest, which keeps one run to a few seconds of fetching.
-function chooseSources(kinds, random = Math.random) {
-  const eligible = catalog.filter(source => source.kind === 'mixed' || kinds.includes(source.kind));
-  return [...eligible.filter(source => source.strong), ...shuffle(eligible.filter(source => !source.strong), random)].slice(0, sourcesPerRun);
 }
 // Public HTTP/SOCKS5 proxies carry traffic as-is; every other protocol encrypts the hop to the server.
 const kindOf = node => ['http', 'socks5'].includes(node.type) ? 'plain' : 'encrypted';
@@ -175,4 +170,4 @@ function pickCandidates(lists, sources, kinds, limit, known = [], random = Math.
   return picks;
 }
 
-module.exports = {catalog, KINDS, sourcesPerRun, chooseSources, candidatesFrom, pickCandidates, kindOf, signature, shuffle};
+module.exports = {catalog, KINDS, candidatesFrom, pickCandidates, kindOf, signature, shuffle};

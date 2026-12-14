@@ -192,6 +192,51 @@ async function main() {
   await tab('归档').click();
   await expectRows([moving]);
   assert.deepEqual(new Store(profile).list().map(row => row.id), ids);
+  const removeGroup = page.locator('[data-group-command="delete"]');
+  for (const name of ['全部', '未分组']) {
+    await tab(name).click();
+    assert.equal(await removeGroup.count(), 0);
+  }
+  const empty = await createGroup('空组');
+  await removeGroup.click();
+  await page.locator('#modal [data-action="modal-close"]').click();
+  await expectGroups([archive, research, empty]);
+  await removeGroup.click();
+  await confirm();
+  await expectGroups([archive, research]);
+  await expectRows([outside]);
+  for (const payload of [
+    {id: null, confirmed: true, ids: [outside]},
+    {id: 'all', confirmed: true, ids},
+    {id: research, ids: [first, hidden, third]},
+    {id: research, confirmed: true, ids: [first, hidden, outside]},
+    {id: research, confirmed: true, ids: [first, hidden, third, third]}
+  ]) assert.equal((await request('instance-group-delete', payload)).ok, false);
+  await tab('研究').click();
+  await page.getByRole('button', {name: '启动本组'}).click();
+  await confirm();
+  await expectRunning([first, hidden, third]);
+  const live = await waitFor(() => {
+    const pages = browser.contexts().flatMap(context => context.pages()).filter(p => urls.includes(p.url()));
+    return pages.length === urls.length && pages;
+  }, 'live group pages before deletion');
+  for (const target of live) await target.evaluate(() => { window.groupMarker = true; });
+  await page.locator('#instanceSearch').fill('显示甲');
+  await expectRows([first]);
+  await removeGroup.click();
+  assert.match(await page.locator('#modal .description').textContent(), /研究.*3 个实例.*未分组/);
+  await confirm();
+  await expectGroups([archive]);
+  await expectRunning([first, hidden, third]);
+  for (const target of live) assert.equal(await target.evaluate(() => window.groupMarker), true);
+  await page.locator('#instanceSearch').clear();
+  await expectRows([outside, third, hidden, first]);
+  const persisted = new Store(profile);
+  assert.deepEqual(persisted.list().map(row => row.groupId ?? null), [null, null, null, null, archive]);
+  assert.deepEqual(persisted.data.instanceGroups.map(group => group.id), [archive]);
+  await tab('全部').click();
+  await expectRows([outside, third, hidden, first, moving]);
+  console.log('PASS group deletion, cancellation, stale membership, live pages, persisted membership and order');
   assert.deepEqual(errors, []);
   console.log('PASS group creation, bulk and single move, native drag sorting and cross-group drop, scoped start/stop, and independent Electron restart');
 }

@@ -54,4 +54,4 @@ document.addEventListener('click',async event=>{
 },true);
 document.addEventListener('input',event=>{if(modal?.type!=='batch-create'||modal.busy)return;if(event.target.id==='batchNodeSearch'){batchRows();return;}if(event.target.closest('#modal'))invalidateBatch();});
 document.addEventListener('change',event=>{if(modal?.type!=='batch-create'||modal.busy)return;const e=event.target;if(e.dataset.batchNode){e.checked?batchSelection.add(e.dataset.batchNode):batchSelection.delete(e.dataset.batchNode);}if(e.closest('#modal')){invalidateBatch();batchRows();}});
-bridge?.onState(next=>{if(modal?.type!=='batch-create'||!modal.busy)return;const job=next.batchCreation;if(job)$('#batchProgress').textContent=`正在创建 ${job.done}/${job.total} · 已创建 ${job.created} 个 · 异常 ${job.failed} 个${job.cancelling?' · 正在停止…':''}`;});
+bridge?.onState(next=>{if(modal?.type!=='batch-create'||!modal.busy)return;const job=next.batchCreation;if(job)$('#batchProgress').textContent=`正在创建 ${job.done}/${job.total} · 已创建 ${job.created} 个 · 异常 ${job.failed} 个${job.cancelling?' · 正在停止…':''}`;},['batchCreation']);

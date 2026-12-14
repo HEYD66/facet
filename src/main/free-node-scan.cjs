@@ -139,7 +139,7 @@ async function locate(ask, {providers = PROVIDERS, budgetMs = LOCATE_BUDGET_MS, 
 // purity is null or a verdict on the exit from IPPure, or from ip-api.com when IPPure gave none (score null):
 //   {ip, score, residential, broadcast, provider, queriedAt}.
 // Candidates left unprobed because done() turned true or the signal aborted are not reported.
-async function verifyBatch(candidates, {binary, root, prepare, signal, onResult, done = () => false, concurrency = CONCURRENCY, probeTimeoutMs = PROBE_TIMEOUT_MS}) {
+async function verifyBatch(candidates, {checks = 1, binary, root, prepare, signal, onResult, done = () => false, concurrency = CONCURRENCY, probeTimeoutMs = PROBE_TIMEOUT_MS}) {
   const report = (candidate, outcome) => { try { onResult?.(candidate, outcome); } catch {} };
   signal.throwIfAborted();
   let entries = [];
@@ -210,8 +210,9 @@ async function verifyBatch(candidates, {binary, root, prepare, signal, onResult,
     await pool(entries.filter(entry => ready.has(entry)), concurrency, async entry => {
       if (probing.aborted || done()) return;
       try {
-        const result = await probe(entry.port, user, probing, probeTimeoutMs);
-        if (done()) return;
+        const result = await repeatProbe(checks, probing, () => probe(entry.port, user, probing, probeTimeoutMs));
+        if (probing.aborted || done()) return;
+        if (result.failed) return report(entry.candidate, {ok: false, reason: 'unstable'});
         // A node that passed stays usable when no service places it; it is then stored with its country only.
         const ask = (url, timeoutMs) => {
           const target = new URL(url);
@@ -232,4 +233,17 @@ async function verifyBatch(candidates, {binary, root, prepare, signal, onResult,
     try { fs.rmSync(dir, {recursive: true, force: true}); } catch {}
   }
 }
-module.exports = {verifyBatch, probe, locate, scanConfiguration, validated, BATCH_SIZE, CONCURRENCY, PARALLEL_BATCHES, PROBE_TIMEOUT_MS, PROBE_PROVIDER};
+// Each probe opens a fresh tunnel. Use the slowest response for latency filters.
+async function repeatProbe(checks, signal, requestProbe, wait = require('node:timers/promises').setTimeout) {
+  let result = await requestProbe();
+  for (let i = 1; i < checks; i++) {
+    await wait(2000, undefined, {signal});
+    signal.throwIfAborted();
+    let next;
+    try { next = await requestProbe(); }
+    catch { signal.throwIfAborted(); return {failed: true}; }
+    result = {...next, latencyMs: Math.max(result.latencyMs, next.latencyMs)};
+  }
+  return result;
+}
+module.exports = {repeatProbe, verifyBatch, probe, locate, scanConfiguration, validated, BATCH_SIZE, CONCURRENCY, PARALLEL_BATCHES, PROBE_TIMEOUT_MS, PROBE_PROVIDER};

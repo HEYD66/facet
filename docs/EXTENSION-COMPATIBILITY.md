@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | `webNavigation` | `getAllFrames/getFrame`；开始、提交、DOM 就绪、完成、SPA 导航、错误事件 | 主框架 ID 为 0，子框架使用真实 `frameTreeNodeId`；按 `documentId` 查询不支持 |
 | `tabs` | 创建、查询、获取、更新、关闭、移动、复制、截图、刷新、缩放、分组与取消分组；对应生命周期事件 | 只枚举本实例主页面及扩展创建的网页；不能固定、预丢弃或移动主页面；后台/独立面板 `getCurrent` 返回 undefined |
-| `windows` | 获取、枚举、创建、更新、关闭与焦点事件 | 每个实例主页面对应虚拟窗口 ID；共享工作台只允许聚焦，不能由扩展改变尺寸；新增网页使用有真实标签栏和地址栏的扩展浏览窗口 |
+| `windows` | 获取、枚举、创建、更新、关闭与焦点事件 | 每个实例主页面对应虚拟窗口 ID；共享工作台只允许聚焦，不能由扩展改变尺寸。扩展通过 `tabs.create` 前台打开自身声明的设置页时，默认在当前实例内打开或复用标签，包括用户脚本管理和翻译高级设置。显式指定独立窗口时保留原窗口行为。 |
 | `notifications` | `create/update/clear/getAll`、点击及关闭事件 | 原生 Windows 通知；图片、通知按钮不支持；创建等待系统 show 事件，等待中的通知不计入 getAll；清除、替换、停止实例立即结束待显示请求 |
 | `downloads` | `download/search/cancel/pause/resume/show`、创建及变化事件 | GET、HTTP/HTTPS/data/本扩展 Blob；仅 uniquify；不提供启动下载文件、删除磁盘文件、正则查询和跨重启断点恢复 |
 | `cookies` | 获取、枚举、设置、移除、存储列表及变化事件 | 真实 Chromium Cookie，限当前实例和扩展获得的来源权限；分区键尚不支持 |

@@ -5,6 +5,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const {Store} = require('../src/main/store.cjs'), {Library} = require('../src/main/library.cjs');
 const {DiagnosticHistory} = require('../src/main/diagnostic-history.cjs');
 const {parseFreeNodes} = require('../src/main/free-node-parser.cjs');
+const {Ranking} = require('../src/main/free-node-ranking.cjs');
 const catalog = require('../src/main/free-node-catalog.cjs');
 const {scanConfiguration, validated, locate} = require('../src/main/free-node-scan.cjs');
 const {describe} = require('../src/main/node-evidence.cjs');
@@ -30,9 +31,9 @@ function setup() {
   return {dir, controller, library, done: () => { controller.diagnostics.history.flush(); fs.rmSync(dir, {recursive: true, force: true}); }};
 }
 // Every list URL answers with a few endpoints of its own, in the format that list is read as.
-function listServer() {
+function listServer(prefix = () => 0) {
   let serial = 0;
-  const address = () => { serial++; return `8.${serial >> 16 & 255}.${serial >> 8 & 255}.${serial & 255}`; };
+  const address = () => { serial++; return `8.${prefix()}.${serial >> 8 & 255}.${serial & 255}`; };
   return async url => {
     if (/\.ya?ml$/.test(url)) return 'proxies:\n' + Array.from({length: 6}, (_, index) => `  - {name: "节点 ${index}", type: ss, server: ${address()}, port: 8388, cipher: aes-128-gcm, password: "p${index}"}`).join('\n');
     if (/\.json$|geonode/.test(url)) return JSON.stringify({data: Array.from({length: 6}, () => ({ip: address(), port: 8080, protocols: ['http']}))});
@@ -90,13 +91,14 @@ test('catalog adapts bare and JSON lists and marks TLS proxies from plain lists'
   const fromJson = catalog.candidatesFrom(JSON.stringify({data: [{ip: '8.8.8.8', port: '80', protocols: ['http', 'socks5']}, {ip: '8.8.4.4', port: 1080, protocols: ['socks4']}]}), json);
   assert.deepEqual(fromJson.map(catalog.signature).sort(), ['http|8.8.8.8|80', 'socks5|8.8.8.8|80']);
   assert.throws(() => catalog.candidatesFrom('<html>', json));
-  const chosen = catalog.chooseSources(['plain']);
-  assert.equal(chosen.length, catalog.sourcesPerRun);
-  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'encrypted').every(source => chosen.includes(source)));
+  const ranking = new Ranking(os.tmpdir());
+  const [chosen] = ranking.rounds(['plain']);
+  assert.equal(chosen.length, 15);
+  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'encrypted').every(source => chosen.some(item => item.id === source.id)));
   assert(chosen.every(source => source.kind !== 'encrypted'));
-  const chosenEnc = catalog.chooseSources(['encrypted']);
-  assert.equal(chosenEnc.length, catalog.sourcesPerRun);
-  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'plain').every(source => chosenEnc.includes(source)));
+  const [chosenEnc] = ranking.rounds(['encrypted']);
+  assert.equal(chosenEnc.length, 15);
+  assert(catalog.catalog.filter(source => source.strong && source.kind !== 'plain').every(source => chosenEnc.some(item => item.id === source.id)));
   assert.equal(new Set(catalog.catalog.map(source => source.id)).size, catalog.catalog.length);
 });
 
@@ -148,8 +150,8 @@ test('a new free source respects the 30-source limit', async () => {
 
 test('options are validated and defaulted', () => {
   const none = {countries: [], maxLatencyMs: null, maxScore: null, residential: false, native: false};
-  assert.deepEqual(options({}), {kinds: ['plain', 'encrypted'], target: 30, limit: 400, replace: false, filter: none});
-  assert.deepEqual(options({kinds: ['encrypted'], target: '500', replace: true}), {kinds: ['encrypted'], target: 500, limit: 500, replace: true, filter: none});
+  assert.deepEqual(options({}), {kinds: ['plain', 'encrypted'], target: 30, limit: 400, mode: 'balanced', replace: false, filter: none});
+  assert.deepEqual(options({kinds: ['encrypted'], target: '500', replace: true}), {kinds: ['encrypted'], target: 500, limit: 500, mode: 'balanced', replace: true, filter: none});
   assert.deepEqual(options({filter: {countries: 'us, jp，HK us', maxLatencyMs: '800', maxScore: 0, residential: true, native: 'yes'}}).filter, {countries: ['US', 'JP', 'HK'], maxLatencyMs: 800, maxScore: 0, residential: true, native: false});
   assert.deepEqual(options({filter: {countries: ['de'], maxLatencyMs: '', maxScore: null}}).filter, {...none, countries: ['DE']});
   for (const bad of [{filter: 'US'}, {filter: []}, {filter: {countries: ['USA']}}, {filter: {countries: '美国'}}, {filter: {maxLatencyMs: 0}}, {filter: {maxLatencyMs: 8001}}, {filter: {maxScore: -1}}, {filter: {maxScore: 101}}, {filter: {maxScore: 1.5}}]) assert.throws(() => options(bad));
@@ -188,7 +190,7 @@ test('a run downloads lists, verifies in batches, saves the target and records t
     await service.work;
     const state = service.snapshot();
     assert.deepEqual([state.running, state.stage, state.usable, state.result.imported, state.result.cancelled, state.result.error], [false, 'done', 5, 5, false, '']);
-    assert.equal(state.sources.length, catalog.sourcesPerRun);
+    assert.equal(state.sources.length, 15);
     assert(state.sources.every(source => source.state === 'ok'));
     assert(urls.some(url => url.includes('testingcf.jsdelivr.net')), 'falls back to the next mirror');
     assert(batches.length >= 2 && batches.every(size => size <= 4));
@@ -323,7 +325,7 @@ test('stopping keeps what was verified; failures are reported without saving', a
     offline.start({});
     await offline.work;
     assert.match(offline.snapshot().result.error, /全部下载失败/);
-    assert.equal(offline.snapshot().sources.filter(source => source.state === 'failed').length, catalog.sourcesPerRun);
+    assert.equal(offline.snapshot().sources.filter(source => source.state === 'failed').length, catalog.catalog.length);
 
     const broken = new FreeNodes(t.controller, {fetchText: listServer(), verify: async () => { throw Error('Mihomo 启动超时 password=hunter2'); }});
     broken.start({});
@@ -437,4 +439,97 @@ test('batches run side by side, and one that fails stops the others', async () =
     assert.deepEqual([failing.snapshot().running, started, stopped], [false, 3, 2]);
     assert.match(failing.snapshot().result.error, /验证内核意外退出/);
   } finally { t.done(); }
+});
+
+test('source history promotes productive lists and expires after seven days', () => {
+  const t = setup();
+  try {
+    const now = Date.now(), ranking = new Ranking(t.dir, now);
+    const promoted = catalog.catalog.find(s => !s.strong);
+    const demoted = catalog.catalog.find(s => s.strong);
+    Object.assign(ranking.stats.get(promoted.id), {attempts: 10, loaded: 10, elapsed: 800, eligible: 100, fresh: 100, checked: 100, passed: 90, retested: 90, survived: 89});
+    Object.assign(ranking.stats.get(demoted.id), {attempts: 10, elapsed: 100000});
+    ranking.save();
+    const [a, b, c] = new Ranking(t.dir, now).rounds(catalog.KINDS, () => 0);
+    assert.deepEqual([a.length, b.length, c.length], [15, 20, 33]);
+    assert.equal(a[0].id, promoted.id);
+    assert(!a.some(item => item.id === demoted.id));
+    assert.equal(new Set([...a, ...b, ...c].map(s => s.id)).size, catalog.catalog.length);
+    assert.deepEqual(new Ranking(t.dir, now + 7 * 86400000).history.get(promoted.id), {});
+    fs.writeFileSync(ranking.file, '{');
+    assert.equal(new Ranking(t.dir).rounds(catalog.KINDS)[0].length, 15);
+  } finally { t.done(); }
+});
+
+test('verification starts while a list is pending, stops it on success and respects concurrency', async () => {
+  const t = setup();
+  try {
+    let blocked = true, active = 0, peak = 0, first = true;
+    const fetch = listServer();
+    const service = new FreeNodes(t.controller, {
+      fetchText: async (url, signal) => {
+        peak = Math.max(peak, ++active);
+        try {
+          if (first) {
+            first = false;
+            await new Promise(resolve => {
+              const timer = setTimeout(resolve, 3000);
+              signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});
+            });
+            blocked = false;
+          }
+          return await fetch(url);
+        } finally { active--; }
+      },
+      verify: async (batch, ctx) => {
+        assert(blocked);
+        assert.equal(ctx.checks, 2);
+        await accept(batch, ctx);
+      }
+    });
+    service.start({target: 1});
+    await service.work;
+    assert.deepEqual([peak, active, blocked, service.state.round, service.state.result.imported], [8, 0, false, 1, 1]);
+    assert.equal(service.state.sources.filter(s => s.state === 'cancelled').length, 1);
+  } finally { t.done(); }
+});
+
+test('three rounds share a hard verification budget and reject unstable results', async () => {
+  const t = setup();
+  try {
+    const seen = new Set();
+    const service = new FreeNodes(t.controller, {fetchText: listServer(() => service.state.round), verify: async (batch, ctx) => {
+      assert.equal(ctx.checks, 3);
+      for (const candidate of batch) {
+        assert.equal(Number(candidate.node.server.split('.')[1]), service.state.round);
+        const key = catalog.signature(candidate.node);
+        assert(!seen.has(key));
+        seen.add(key);
+        ctx.onResult(candidate, {ok: false, reason: 'unstable'});
+      }
+    }});
+    service.start({mode: 'stable', target: 5, limit: 21});
+    await service.work;
+    const s = service.state;
+    assert.deepEqual([s.round, s.checked, seen.size, s.firstPassed, s.retested, s.stable, s.result.imported, s.result.error], [3, 21, 21, 21, 21, 0, 0, '']);
+    assert.throws(() => options({mode: 'wrong'}), /模式/);
+  } finally { t.done(); }
+});
+
+test('rechecks open fresh probes at intervals, retain peak latency and stop on failure or cancellation', async () => {
+  const {repeatProbe} = require('../src/main/free-node-scan.cjs');
+  const abort = new AbortController(), waits = [];
+  const wait = async ms => waits.push(ms);
+  let i = 0;
+  const probe = async () => ({latencyMs: [90, 420, 50][i++]});
+  assert.deepEqual(await repeatProbe(3, abort.signal, probe, wait), {latencyMs: 420});
+  assert.deepEqual(waits, [2000, 2000]);
+  i = 0;
+  assert.deepEqual(await repeatProbe(1, abort.signal, probe, wait), {latencyMs: 90});
+  assert.equal(i, 1);
+  assert.deepEqual(await repeatProbe(3, abort.signal, async () => {
+    if (i++ === 2) throw Error('offline');
+    return {latencyMs: 10};
+  }, wait), {failed: true});
+  await assert.rejects(repeatProbe(2, abort.signal, probe, async () => abort.abort()), {name: 'AbortError'});
 });

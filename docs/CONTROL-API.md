@@ -54,6 +54,7 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 | action | 参数 | 结果 |
 | --- | --- | --- |
 | `instance-group-create` | `name`（1–40 个字符，去掉首尾空白后唯一） | 新分组 `{id,name}` |
+| `instance-group-delete` | `id`（自建分组 ID）、`confirmed:true`、`ids`（确认时组内全部实例 ID，空组传 `[]`） | `{deleted,moved}`，返回被删除的分组 ID 和移至未分组的实例数。成员变化时拒绝操作，保留实例顺序和运行状态 |
 | `instance-group-move` | `ids`（实例 ID 数组）、`groupId`（分组 ID 或 `null`） | `{moved}`，迁移的实例按原相对顺序追加到目标分组末尾 |
 | `instance-group-reorder` | `id`、`targetId`（两个分组 ID）、`position`（`before` / `after`） | `{saved:true}` |
 | `instance-row-reorder` | `id`、`targetId`（两个实例 ID）、`position`、`groupId`（分组 ID、`null` 或 `"all"`）、`ids`（调整前可见实例的有序 ID 数组） | `{saved:true}`，验证实例归属和当前顺序，其他行保留原位置 |
@@ -81,8 +82,12 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 
 | action | 参数 | 结果 |
 | --- | --- | --- |
-| `library-free-start` | `kinds?`（`["plain","encrypted"]` 的非空子集，默认两者）、`target?`（1–500，默认 30）、`limit?`（1–2000 且不小于 `target`，默认 `max(400,target)`）、`replace?`（布尔，默认 false）、`filter?`（见下文） | 立即返回 `{started:true,id}`，任务在后台运行 |
+| `library-free-start` | `mode?`（`fast` / `balanced` / `stable`，默认 `balanced`）、`kinds?`（`["plain","encrypted"]` 的非空子集，默认两者）、`target?`（1–500，默认 30）、`limit?`（1–2000 且不小于 `target`，默认 `max(400,target)`）、`replace?`（布尔，默认 false）、`filter?`（见下文） | 立即返回 `{started:true,id}`，任务在后台运行 |
 | `library-free-cancel` | 无 | `{cancelled:true}`；没有任务时 `{cancelled:false}` |
+
+当前源码按最近七个自然日的初测通过率、复测通过率、下载成功率、新增比例和下载耗时选择来源。首轮最多 15 个，第二轮最多 20 个，第三轮使用剩余符合类型的来源，前两轮各保留 2 个和 4 个随机名额。最多同时下载 8 份列表，下载期间即可验证。前两轮累计最多使用候选上限的 40% 和 75%（向上取整），后续轮次优先验证新来源，不足时补用之前的候选。达到目标或候选上限即可提前结束。来源统计保存在本地 `free-node-stats.json`，只记录来源 ID、日期和汇总数值。
+
+极速、均衡、稳定模式分别需要 1、2、3 次成功的 HTTPS 出口检测，相邻检测间隔 2 秒，每次重新连接。延迟取最慢一次，出口信息以最后一次检测及后续查询为准。复测失败的候选不导入。短期通过不保证长期可用或出口 IP 固定。
 
 `filter`（v0.2.26 起，可省略；各项都不填即不筛选）：`countries?`（两位国家或地区代码数组，或逗号分隔的字符串，如 `"US,JP"`，按查询到的出口国家判断，查不到时用 Cloudflare 返回的国家）、`maxLatencyMs?`（1–8000，验证时的 HTTPS 首响应延迟）、`maxScore?`（0–100，IPPure 分数，越低越干净）、`residential?`（布尔，只要住宅 IP）、`native?`（布尔，只要原生 IP、不要广播 IP）。验证通过但不符合的节点不导入、不计入 `target`；后三项需要 IPPure 的结果，没有结果的节点视为不符合。
 
@@ -92,7 +97,8 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 
 - `id`、`running`、`cancelling`、`stage`（`fetch` / `verify` / `save` / `done`）、`kinds`、`target`、`limit`、`replace`、`startedAt`、`endedAt`。
 - `sources[]`：`name`、`state`（`loading` / `ok` / `failed` / `cancelled`）、`candidates`。
-- `total`（本次候选数）、`checked`（已得出结论的候选数）、`usable`、`plain`、`encrypted`、`filter`（规范化后的筛选条件）、`filtered`（验证通过但不符合筛选的个数）、`filteredBy`（`{region,latency,purity}`，按第一个不符合的条件计数）。
+- `round`（当前轮次）、`mode`、`firstPassed`（已得出最终结论且初测通过）、`retested`（已完成复测的候选数）、`stable`（全部复测通过，筛选前）、`scoreSaveFailed`（仅在统计保存失败时为 true）。极速模式不复测，后两项计数为 0。
+- `total`（累计送验候选数，随下载增加）、`checked`（已得出结论的候选数）、`usable`、`plain`、`encrypted`、`filter`（规范化后的筛选条件）、`filtered`（验证通过但不符合筛选的个数）、`filteredBy`（`{region,latency,purity}`，按第一个不符合的条件计数）。
 - `result`：运行中为 `null`；结束后为 `{imported,sourceId,cancelled,error}`。`error` 非空表示未正常完成，此时 `imported` 仍可能大于 0（已验证的节点会保存）。
 
 `running:false` 且 `id` 与启动时返回的一致才算结束，再核对 `result.imported` 以及 `library[]` 中 `free:true` 的源（`fetchedAt` 为最近一次获取时间；它固定排在 `library[]` 第一个，按 `id` 或 `free` 查找，不要按序号）。候选节点通过内置 Mihomo 的临时内核访问 `https://www.cloudflare.com/cdn-cgi/trace`，返回出口 IP 才算可用；随后经同一节点依次询问出口 IP 查询服务（IP.SB、GeoJS、ipapi.co、ipwho.is，单个 4 秒、合计 9 秒以内），取得国家、地区、城市、时区和运营商。验证结果同时写入该节点的连通性和出口 IP 记录，字段与 `diagnostic-start` 的 `ip` 检测相同；查询服务都没有返回有效国家和 IANA 时区时，节点仍然导入，出口 IP 记录只有 IP 和国家（`timezone` 为空，`provider` 为 `Cloudflare trace`），此时按该节点新建实例会返回 `regionNotice`。通过验证的节点还会经同一节点向 IPPure 问一次纯净度（4 秒以内），结果写入该节点的 `purity` 记录，字段见下一节；问不到不影响导入，只是没有这条记录。默认追加：免费节点源的 `updatedAt` 不变，原有节点和检测记录保留，节点库任何源里已有的地址不再验证；`replace:true` 在找到新节点后清空原有免费节点及其检测记录。停止或出错时保留已验证的节点；应用退出时任务中止，不再写入。snapshot 不含节点密码。公开列表下载走系统网络，与订阅下载的限制相同（仅公网地址、2 MB 上限）。
@@ -125,7 +131,7 @@ API 和 CDP 只用于本机脚本自动化；不要把端口映射到公网，�
 | --- | --- | --- |
 | `tab-list` | `id` | `activeTabId` 与全部 `tabs`（含未加载的恢复页） |
 | `tab-new` | `id,url?`、`active?`（默认 true） | `tabId,webContentsId`，未给 `url` 时打开必应 `https://www.bing.com/`（经实例自己的代理）；需要空白页时显式传 `about:blank` |
-| `tab-activate` | `id,tabId` | 切换或按需加载指定页，不重新加载已有页 |
+| `tab-activate` | `id,tabId` | 切换到指定页。启动实例时已加载全部保存的标签，切换时不会重新加载已有页 |
 | `tab-close` | `id,tabId` | 关闭指定页；最后一页关闭时补开一个必应新标签页，实例保持运行 |
 
 `tabId` 是持久化 UUID，不能跨实例使用；它与 Chromium 的数字 `webContentsId`、CDP `targetId` 及扩展 `chrome.tabs` 数字 ID 不同。`GET /v1/targets` 只枚举实际加载的网页，含 `instanceId,tabId,active,webContentsId,targetId`。先激活未加载的恢复页，再重新查询 target。现有 navigate/reload/F12 等操作作用于当前活跃网页。

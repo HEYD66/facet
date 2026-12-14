@@ -25,6 +25,38 @@ async function openApp(browser,{size=[1440,960],data=fixture()}={}){
  await page.goto(pageURL);await page.waitForSelector('#sidebar .nav');return {context,page,errors,calls};
 }
 const go=(page,v,id)=>page.evaluate(async([v,id])=>{await route(v,id);},[v,id]);
+async function checkInstancePickerScroll(browser){
+ const data=fixture({extra:9});
+ for(let i=4;i<=21;i++)data.instances.push({...data.instances[1],id:'inst-'+i,name:'Instance '+i});
+ const {context,page,errors}=await openApp(browser,{data});
+ try{
+  await go(page,'extensions');
+  const buttons=page.locator('.ext-card [data-extension="enable-menu"]');
+  await buttons.last().click();
+  const list=page.locator('.ext-pop-list');
+  const position=()=>list.evaluate(el=>el.scrollTop);
+  const bottom=await list.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop;});
+  assert(bottom>0);
+  for(const id of ['inst-20','inst-19','inst-20']){
+   await list.locator(`[data-instance-id="${id}"]`).click();
+   assert.equal(await position(),bottom,'toggling a lower instance must not scroll the list to the top');
+   assert.equal(await page.evaluate(()=>document.activeElement.dataset.instanceId),id);
+  }
+  await page.keyboard.press('Space');
+  assert.equal(await position(),bottom);
+  const middle=await list.evaluate(el=>{el.scrollTop=Math.floor(el.scrollTop/2);return el.scrollTop;});
+  await page.evaluate(()=>extensionPage());
+  assert.equal(await position(),middle);
+  for(const action of ['select-all','select-none','cancel']){
+   await page.locator(`.ext-pop [data-extension="${action}"]`).click();
+   assert.equal(await position(),middle);
+  }
+  await page.keyboard.press('Escape');
+  await buttons.first().click();
+  assert.equal(await position(),0);
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();}
+}
 async function readability(page){return page.evaluate(()=>{
  const parse=c=>{const m=c.match(/rgba?\(([^)]+)\)/);if(!m)return null;const p=m[1].split(/[ ,/]+/).filter(Boolean).map(Number);return {r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1};};
  const lum=({r,g,b})=>{const f=v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4;};return .2126*f(r)+.7152*f(g)+.0722*f(b);};
@@ -38,6 +70,7 @@ async function readability(page){return page.evaluate(()=>{
 
 (async()=>{const browser=await chromium.launch({headless:true,args:['--no-sandbox'],executablePath:process.env.PW_CHROMIUM||undefined});const results=[],ok=n=>{results.push(n);console.log('PASS',n);};let cur;
 try{
+ await checkInstancePickerScroll(browser);ok('Long instance picker retains scroll on toggles, refresh, bulk selection and undo');
  cur=await openApp(browser);let {page,errors,calls}=cur;const lastLayout=()=>[...calls].reverse().find(c=>c.action==='layout');
  // Address bar icons.
  assert.equal(await page.locator('.extension-toolbar').count(),0,'no separate extension row');

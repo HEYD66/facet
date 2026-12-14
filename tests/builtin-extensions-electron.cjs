@@ -85,19 +85,29 @@ app.whenReady().then(async () => {
     // 4. Test facet-userscripts manager UI + real script injection + GM_addStyle
     const usLoaded = r.loadedExtensions.get(usRes.id);
     assert.ok(usLoaded?.id, 'facet-userscripts loaded');
-    const mgr = new BrowserWindow({
-      show: false,
-      webPreferences: {
-        session: r.session,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    await mgr.loadURL(`chrome-extension://${usLoaded.id}/manager.html`);
+    const original = r.activeTabId, originalPage = r.view.webContents;
+    const anchor = { right: 980, bottom: 88 };
+    const openManager = async () => {
+      await c.extensions.open(a.id, usRes.id, 'popup', { anchor });
+      const panel = c.extensions.anchoredPopup.win;
+      await panel.webContents.executeJavaScript('setTimeout(()=>document.getElementById("openManager").click(),0);true');
+      await wait(() => [...r.extensionHost.compat.tabs.rows.values()].some(row => row.wc.getURL().endsWith('/manager.html')), 'manager opened');
+      assert.equal(r.extensionHost.compat.tabs.groups.size, 0, 'no separate extension browser window');
+      await wait(() => r.view.webContents.getURL().endsWith('/manager.html') && panel.isDestroyed(), 'manager selected and popup dismissed');
+      assert.equal(r.tabs.size, 2);
+      assert.equal(r.extensionWindows.size, 0);
+    };
+    await openManager();
+    const mgr = r.view, managerId = r.activeTabId;
     await wait(() => mgr.webContents.executeJavaScript('!!document.getElementById("newBtn")'), 'manager ready');
+    await mgr.webContents.executeJavaScript('document.getElementById("newBtn").click(); document.getElementById("code").value = "// unsaved draft"');
+    await c.activateTab(a.id, original);
+    await openManager();
+    assert.equal(r.activeTabId, managerId);
+    assert.equal(await mgr.webContents.executeJavaScript('document.getElementById("code").value'), '// unsaved draft');
+    assert.ok(c.store.get(a.id).browserTabs.items.every(item => !item.url.startsWith('chrome-extension:')));
+    ok('Manager button opens and reuses an instance tab without a separate window or reload');
     await mgr.webContents.executeJavaScript(`
-      document.getElementById('newBtn').click();
       document.getElementById('code').value = \`// ==UserScript==
 // @name         测试脚本
 // @version      1.0.0
@@ -113,7 +123,8 @@ window.__facetBuiltinUS = GM_info.script.name;
       () => mgr.webContents.executeJavaScript('document.getElementById("status").textContent.includes("已保存并同步")'),
       'userscript saved and synced'
     );
-    mgr.destroy();
+    await c.closeTab(a.id, managerId);
+    assert.equal(r.view.webContents, originalPage);
 
     await c.navigate(a.id, base + '/page2');
     const usCheck = await wait(async () => {
@@ -126,7 +137,6 @@ window.__facetBuiltinUS = GM_info.script.name;
     ok('Builtin facet-userscripts manager saves and injects userscript with GM_addStyle + GM_info');
 
     // 5. Test linguist-compact adapted popup as Chrome-style anchored frameless popover
-    const anchor = { right: 980, bottom: 88 };
     await c.extensions.open(a.id, trRes.id, 'popup', { anchor, bgColor: '#22211f' });
     const pop = c.extensions.anchoredPopup?.win;
     assert.ok(pop && !pop.isDestroyed(), 'linguist anchored popover opened');
@@ -152,12 +162,15 @@ window.__facetBuiltinUS = GM_info.script.name;
     await c.extensions.open(a.id, trRes.id, 'popup', { anchor });
     const pop2 = c.extensions.anchoredPopup?.win;
     await wait(() => pop2.webContents.executeJavaScript('!document.getElementById("translate").disabled'), 'linguist popup connected again');
-    await pop2.webContents.executeJavaScript('document.getElementById("more").click(); document.getElementById("advanced").click();');
+    await pop2.webContents.executeJavaScript('document.getElementById("more").click(); setTimeout(()=>document.getElementById("advanced").click(),0);true');
     await wait(() => {
       const all = [...r.extensionHost.compat.tabs.rows.values()];
       return all.some((row) => row.wc.getURL().includes('/pages/options/options.html'));
     }, 'linguist advanced options page opened via tabs.create');
-    c.extensions.closeAnchoredPopup('test');
+    assert.equal(r.extensionHost.compat.tabs.groups.size, 0);
+    assert.ok(r.view.webContents.getURL().endsWith('/pages/options/options.html'));
+    assert.ok(pop2.isDestroyed());
+    await c.closeTab(a.id, r.activeTabId);
     ok('Builtin linguist-compact opens as anchored frameless popover, toggles, handles Escape, and opens options cleanly');
 
     // 5b. Test extension options opening in instance browser tab bar (Chrome-style, no standalone BrowserWindow)

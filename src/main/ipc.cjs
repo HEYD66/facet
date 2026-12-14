@@ -15,7 +15,14 @@ function installIPC(window,controller){
  const onGridScroll=(event,message)=>{if(window.isDestroyed()||controller.disposing||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)return;
   if(!message||!Number.isSafeInteger(message.revision)||!Number.isFinite(message.scrollTop)||message.scrollTop<0||message.scrollTop>100000)return;
   latestScroll={revision:message.revision,scrollTop:message.scrollTop};if(scrollTask)return;
-  scrollTask=true;queueMicrotask(()=>{scrollTask=null;const next=latestScroll;latestScroll=null;if(!next||window.isDestroyed()||controller.disposing||!controller.grid)return;if(!controller.scrollGrid(next))window.webContents.send('core:grid-resync',next.revision);});};
+  // Microtasks run between IPC events. Yield so queued positions can replace stale ones before moving native views.
+  scrollTask=setImmediate(()=>{
+   scrollTask=null;
+   const next=latestScroll;latestScroll=null;
+   if(!next||window.isDestroyed()||controller.disposing||!controller.grid)return;
+   if(!controller.scrollGrid(next))window.webContents.send('core:grid-resync',next.revision);
+  });
+ };
  ipcMain.on('core:grid-scroll',onGridScroll);
  const onDevToolsResize=(event,message)=>controller.resizeDevTools(event.sender.id,message||{});ipcMain.on('facet:devtools-resize',onDevToolsResize);
  const assignNode=(id,sourceId,name)=>controller.queue(id,async()=>{controller.store.get(id);const node=controller.library.node(sourceId,name);await controller.stopInner(id);controller.store.saveNodes(id,[node],null,{sourceId,name:node.name});controller.store.update(id,{network:{mode:'mihomo',nodeName:node.name}});controller.log(id,'已从全局库分配节点；当前实例已停止，请手动启动');return {id,sourceId,name:node.name,status:'success'};});
@@ -128,7 +135,7 @@ function installIPC(window,controller){
      if(action==='library-file'){const picked=await dialog.showOpenDialog(window,{title:'导入到全局代理库',properties:['openFile'],filters:[{name:'Clash YAML / JSON',extensions:['yaml','yml','json']}]});if(picked.canceled)return {cancelled:true};const file=picked.filePaths[0];if(fs.statSync(file).size>2*1024*1024)throw Error('配置文件上限2MB');value=await controller.library.save({name:message.name||'本地节点',text:fs.readFileSync(file,'utf8')});}
      if(!['library-rename','library-hint'].includes(action)){const changed=new Set(Array.isArray(message.groups)?message.groups.map(g=>g.sourceId):[message.sourceId||value]);for(const [key,r]of controller.diagnostics.results)if(changed.has(r.sourceId))controller.diagnostics.results.delete(key);}controller.workspace.log('subscription','节点源操作完成：'+action);controller.emit();return value;
     })};
-    case 'library-free-start':return {ok:true,value:controller.freeNodes.start({kinds:message.kinds,target:message.target,limit:message.limit,replace:message.replace,filter:message.filter})};
+    case 'library-free-start':return {ok:true,value:controller.freeNodes.start({mode:message.mode,kinds:message.kinds,target:message.target,limit:message.limit,replace:message.replace,filter:message.filter})};
     case 'library-free-cancel':return {ok:true,value:controller.freeNodes.cancel()};
     case 'library-assign':return {ok:true,value:await assignNode(id,message.sourceId,message.name)};
     case 'instance-node-select':return {ok:true,value:await controller.queue(id,async()=>{const x=controller.store.get(id),name=String(message.name||''),node=x&&controller.store.nodes(id).find(n=>n.name===name);if(!node)throw Error('实例节点不存在，请刷新配置');await controller.stopInner(id);const saved=controller.store.source(id);controller.store.saveNodes(id,[...controller.store.nodes(id)],saved.subscription,null);controller.store.update(id,{network:{mode:'mihomo',nodeName:name}});controller.log(id,'已切换实例节点；当前实例已停止，请手动启动');return {id,name};})};
@@ -144,7 +151,7 @@ function installIPC(window,controller){
     case 'diagnostic-cancel':controller.diagnostics.cancel();break;
 
     case 'instance-notes':return {ok:true,value:await controller.queue(id,()=>{controller.store.update(id,{notes:message.notes});controller.emit();return {saved:true};})};
-    case 'instance-group-create':case 'instance-group-reorder':case 'instance-group-move':case 'instance-row-reorder':{
+    case 'instance-group-create':case 'instance-group-delete':case 'instance-group-reorder':case 'instance-group-move':case 'instance-row-reorder':{
      const value=require('./instance-groups.cjs').update(controller.store,message);
      controller.emit();return {ok:true,value};}
     case 'instance-export':return {ok:true,value:await controller.queue('instance-transfer',async()=>{
@@ -204,6 +211,6 @@ function installIPC(window,controller){
  };
  ipcMain.handle('core:request',requestHandler);
  controller.externalRequest=message=>requestHandler({sender:window.webContents,senderFrame:window.webContents.mainFrame},message);
- return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);if(!window.isDestroyed())window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);ipcMain.removeListener('core:grid-zoom-metrics',onGridZoomMetrics);overlay.destroy();gridZoomOverlay.destroy();};
+ return ()=>{for(const event of visibilityEvents)window.removeListener(event,sendWindowVisibility);if(!window.isDestroyed())window.webContents.removeListener('did-finish-load',sendWindowVisibility);ipcMain.removeHandler('core:request');delete controller.externalRequest;ipcMain.removeListener('core:grid-scroll',onGridScroll);ipcMain.removeListener('facet:devtools-resize',onDevToolsResize);if(scrollTask)clearImmediate(scrollTask);latestScroll=null;ipcMain.removeListener('overlay:event',onOverlay);ipcMain.removeListener('core:grid-zoom-metrics',onGridZoomMetrics);overlay.destroy();gridZoomOverlay.destroy();};
 }
 module.exports={installIPC};

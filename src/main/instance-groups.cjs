@@ -57,6 +57,23 @@ function update(store, message) {
       store.commit({...data, instanceGroups: [...groups, group]});
       return group;
     }
+    case 'instance-group-delete': {
+      const group = groups.find(item => item.id === message.id);
+      if (!group) throw Error('请选择仍存在的自建分组');
+      if (message.confirmed !== true) throw Error('请确认删除分组');
+      const members = data.instances.filter(row => row.groupId === group.id);
+      const ids = Array.isArray(message.ids) ? new Set(message.ids) : null;
+      if (!ids || ids.size !== message.ids.length || ids.size !== members.length || members.some(row => !ids.has(row.id))) {
+        throw Error('分组成员已变化，请关闭后重新确认');
+      }
+      // Commit membership and group removal together, retaining global row order.
+      store.commit({
+        ...data,
+        instanceGroups: groups.filter(item => item.id !== group.id),
+        instances: data.instances.map(row => row.groupId === group.id ? {...row, groupId: null} : row)
+      });
+      return {deleted: group.id, moved: members.length};
+    }
     case 'instance-group-reorder': {
       const byId = new Map(groups.map(group => [group.id, group]));
       const ids = relocate([...byId.keys()], message);

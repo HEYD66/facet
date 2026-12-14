@@ -57,8 +57,26 @@ class DiagnosticHistory {
     return KINDS.includes(result?.kind) && !result.cached && !(!result.ok && /已取消|重新检测/.test(String(result.error || "")));
   }
   record(result) {
+    return this.recordMany([result]) === 1;
+  }
+  recordMany(results) {
+    let accepted = 0;
+    if (this.count === undefined) this.count = Object.keys(this.data.nodes).length;
+    for (const result of results) if (this.append(result)) accepted++;
+    if (!accepted) return 0;
+    if (this.count > MAX_NODES) {
+      const nodes = this.data.nodes;
+      const keys = Object.keys(nodes).sort((a,b) => String(nodes[a].at).localeCompare(String(nodes[b].at)));
+      for (const key of keys.slice(0, keys.length - MAX_NODES)) delete nodes[key];
+      this.count = MAX_NODES;
+    }
+    this.schedule();
+    return accepted;
+  }
+  append(result) {
     if (!this.counts(result)) return false;
     const k = this.key(result.sourceId, result.name);
+    if (!this.data.nodes[k]) this.count++;
     const row = (this.data.nodes[k] ||= { sourceId: result.sourceId, name: result.name });
     const s = (row[result.kind] ||= { ok: 0, total: 0 });
     s.total++;
@@ -76,12 +94,6 @@ class DiagnosticHistory {
       s.lastOk = s.last;
     }
     row.at = result.at;
-    const keys = Object.keys(this.data.nodes);
-    if (keys.length > MAX_NODES) {
-      keys.sort((a, b) => String(this.data.nodes[a].at).localeCompare(String(this.data.nodes[b].at)));
-      for (const old of keys.slice(0, keys.length - MAX_NODES)) delete this.data.nodes[old];
-    }
-    this.schedule();
     return true;
   }
   clear(sourceId) {
@@ -91,7 +103,7 @@ class DiagnosticHistory {
         delete this.data.nodes[k];
         n++;
       }
-    if (n) this.schedule();
+    if (n) { if (this.count !== undefined) this.count -= n; this.schedule(); }
     return n;
   }
   // Drops the records of named nodes, for sources that reuse a name after the node behind it is gone.
@@ -104,7 +116,7 @@ class DiagnosticHistory {
         n++;
       }
     }
-    if (n) this.schedule();
+    if (n) { if (this.count !== undefined) this.count -= n; this.schedule(); }
     return n;
   }
   list() {

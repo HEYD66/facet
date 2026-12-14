@@ -162,4 +162,5 @@ function changed(r,wc){
  if(!active){if(s.capture&&s.last)dispatch(wc,s.capture,'mouseReleased',s.last,{button:s.captureButton,buttons:0,clickCount:1});if(s.hover)leaveFrame(wc,s.hover);s.capture=null;s.hover=null;s.queue.length=0;}
  try{wc.send('facet:tile-input',active);}catch{}
 }
-module.exports={attach,changed,installIPC,locate,toLocal,chainOf,sameRect,wheelPixels,tileScale};
+function releaseOwner(controller){owners.delete(controller);}
+module.exports={releaseOwner,attach,changed,installIPC,locate,toLocal,chainOf,sameRect,wheelPixels,tileScale};
