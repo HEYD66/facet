@@ -168,7 +168,7 @@ function gridSendPosition(scrollTop,notch=false){
    gridPaintScrollbar();
   }
   gridQueue('grid-scroll',{revision,scrollTop,settled:true});
- },32);
+ },gridScrollbar?144:32);
 }
 // Chromium snaps each scroll to device pixels. Preserve the requested CSS
 // position across small wheel deltas, but follow any independent scrollbar move.
