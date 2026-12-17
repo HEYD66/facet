@@ -1,10 +1,22 @@
 'use strict';
-// 资源占用：Electron 全部进程及本应用启动的 Mihomo、进程保护、GPU 采样进程的 CPU 与内存；
+// 资源占用：Electron 全部进程及本应用启动的 Mihomo、进程保护、GPU 与进程采样器的 CPU 与内存；
 // Windows 上另读千面自己进程的显卡利用率。同时按实例拆分（网页、弹窗、扩展页面所在进程 + 该实例的 Mihomo 内核）。
 // CPU 按总核数折算；Windows 内存统一用私有提交量，代理/保护/采样进程每 5 秒采样。
 const {app,webContents}=require('electron'),os=require('node:os'),{execFile,spawn}=require('node:child_process');
-const {parseProcessSamples,CpuTracker}=require('./process-metrics.cjs');
+const {parseProcessSamples,CpuTracker,instancePids}=require('./process-metrics.cjs');
+const processSampler=process.platform==='win32'?new (require('./windows-process-sampler.cjs').WindowsProcessSampler)():null;
 const CORE_SAMPLE_MS=5000,GPU_IDLE_MS=8000,GPU_INTERVAL_S='2';
+// CPU accounting uses the total number of logical processors, not process
+// affinity. Reading all per-core times on Windows is comparatively expensive.
+let coreCount=0,coreCountUntil=0;
+function logicalCores(){
+ const now=performance.now();
+ if(now>=coreCountUntil){
+  coreCount=Math.max(1,os.cpus().length);
+  coreCountUntil=now+60000;
+ }
+ return coreCount;
+}
 const cores={sample:{at:0,key:'',kb:new Map(),cpu:new Map(),ready:new Set()},tracker:new CpuTracker(),pending:null};
 const csv=line=>[...String(line).matchAll(/"([^"]*)"/g)].map(m=>m[1]);
 // tasklist /FO CSV /NH 输出："mihomo.exe","1234","Console","1","35,512 K"（千分位随系统区域变化，只取数字）。
@@ -27,7 +39,10 @@ async function sampleCores(pids,n){
    }else sampled.kb=error?new Map():parsePs(stdout);
    cores.sample=sampled;cores.pending=null;resolve(sampled);
   };
-  try{if(process.platform==='win32'){const ids=pids.filter(pid=>Number.isSafeInteger(pid)&&pid>0).join(',');const script=require('node:fs').readFileSync(require('node:path').join(__dirname,'process-memory.ps1'),'utf8');const command=Buffer.from("& {\n"+script+"\n} -ProcessIds '"+ids+"'",'utf16le').toString('base64');execFile('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',command],{windowsHide:true,timeout:4000},done);}else execFile('ps',['-o','pid=,rss=','-p',pids.join(',')],{timeout:4000},done);}catch(e){done(e,'');}
+  try{
+   if(processSampler)processSampler.read(pids).then(text=>done(null,text),done);
+   else execFile('ps',['-o','pid=,rss=','-p',pids.join(',')],{timeout:4000},done);
+  }catch(e){done(e,'');}
  });
  return pending.promise;
 }
@@ -44,7 +59,8 @@ function gpuStart(){
  let p;try{p=spawn('typeperf',['\\GPU Engine(*)\\Utilization Percentage','-si',GPU_INTERVAL_S],{windowsHide:true,stdio:['ignore','pipe','ignore']});}catch{return;}
  gpu.proc=p;p.stdout.setEncoding('utf8');
  p.stdout.on('data',d=>{if(gpu.proc!==p)return;gpu.buf+=d;let i;while((i=gpu.buf.indexOf('\n'))>=0){const line=gpu.buf.slice(0,i).trim();gpu.buf=gpu.buf.slice(i+1);if(line)gpuLine(line);}if(gpu.buf.length>1e6)gpu.buf='';});
- p.on('error',()=>{if(gpu.proc===p)gpu.proc=null;});p.on('exit',()=>{if(gpu.proc===p){gpu.proc=null;gpu.cols=null;}});
+ const stopped=()=>{if(gpu.proc===p)gpuStop();};
+ p.once('error',stopped);p.once('exit',stopped);
  gpu.timer=setInterval(()=>{if(Date.now()-gpu.lastUse>GPU_IDLE_MS)gpuStop();},2000);gpu.timer.unref?.();
 }
 function gpuSample(list){
@@ -54,9 +70,8 @@ function gpuSample(list){
  const gpuPid=list.find(p=>p.type==='GPU')?.pid;if(gpu.proc&&gpu.cols&&gpuPid&&!gpu.seen.has(gpuPid)&&Date.now()-gpu.startedAt>20000)gpuStop();
  gpuStart();return gpu.value!=null&&Date.now()-gpu.at<10000?gpu.value:null;
 }
-app.on?.('will-quit',gpuStop);process.on('exit',gpuStop);
-// 一个实例的进程：同一会话里所有网页（含弹窗、扩展页面）的主进程和跨站子框架进程。
-function instancePids(r){const out=new Set();const ses=r.view?.webContents?.session;if(!ses)return out;for(const w of webContents.getAllWebContents()){try{if(w.isDestroyed()||w.session!==ses)continue;const pid=w.getOSProcessId();if(pid>0)out.add(pid);for(const f of w.mainFrame?.framesInSubtree||[])if(f.osProcessId>0)out.add(f.osProcessId);}catch{}}return out;}
+function stopSamplers(){gpuStop();processSampler?.stop();}
+app.on?.('will-quit',stopSamplers);process.on('exit',stopSamplers);
 // CPU：用每个进程的累计 CPU 时间（秒）在两次采样间的增量 ÷ 经过的时间 ÷ 核数，与任务管理器口径一致。
 // 不用 percentCPUUsage：它在 Windows 上已经按总核数折算过，其他平台却是按单核计，口径不统一（之前再除一次核数导致一直显示 0）。
 const electronCpu=new CpuTracker();
@@ -65,14 +80,17 @@ const memoryValue=p=>p?.memory?.[process.platform==='win32'?'privateBytes':'work
 const hasMemory=p=>Number.isFinite(memoryValue(p))&&memoryValue(p)>=0;
 const memKb=p=>hasMemory(p)?memoryValue(p):0;
 async function appMetrics(controller){
- const list=app.getAppMetrics(),n=Math.max(1,os.cpus().length),byPid=new Map(list.map(p=>[p.pid,p])),rates=cpuShares(list,n),share=rates.cpu;let cpu=0,kb=0;
+ const list=app.getAppMetrics(),n=logicalCores(),byPid=new Map(list.map(p=>[p.pid,p])),rates=cpuShares(list,n),share=rates.cpu;let cpu=0,kb=0;
  for(const p of list){cpu+=share.get(p.pid)||0;kb+=memKb(p);}
  const running=[...(controller?.runtimes?.entries()||[])];
+ const pagesByInstance=instancePids(running,webContents);
  const proxyCores=[...running.map(([,r])=>r.core),...[...(controller?.proxyPool?.groups||[])].map(group=>group.core)].filter(Boolean);
  const corePids=[...new Set(proxyCores.map(core=>core.pid).filter(pid=>pid>0))];
  const hostPids=[...new Set(proxyCores.map(core=>core.child?.pid).filter(pid=>pid>0&&!corePids.includes(pid)))];
- const gpuValue=gpuSample(list),samplerPid=gpu.proc?.pid;
- const pids=[...new Set([...corePids,...hostPids,...(samplerPid?[samplerPid]:[])])].filter(pid=>!byPid.has(pid));
+ const gpuValue=gpuSample(list),gpuPid=gpu.proc?.pid;
+ const helperPid=(gpuPid||corePids.length||hostPids.length)?processSampler?.touch():undefined;
+ const samplerPids=[gpuPid,helperPid].filter(pid=>pid>0&&!byPid.has(pid));
+ const pids=[...new Set([...corePids,...hostPids,...samplerPids])].filter(pid=>!byPid.has(pid));
  const sampled=await sampleCores(pids,n),externalKB=sampled.kb,externalCPU=sampled.cpu,externalReady=sampled.ready;
  const external=pids.reduce((sum,pid)=>sum+(externalKB.get(pid)||0),0);
  const sumPids=ids=>ids.reduce((sum,pid)=>sum+(byPid.has(pid)?memKb(byPid.get(pid)):externalKB.get(pid)||0),0)/1024;
@@ -80,9 +98,9 @@ async function appMetrics(controller){
  const sumCpu=ids=>ids.reduce((sum,pid)=>sum+pidCpu(pid),0);
  const cpuReady=pid=>byPid.has(pid)?rates.ready.has(pid):externalReady.has(pid);
  const memoryReady=pid=>byPid.has(pid)?hasMemory(byPid.get(pid)):externalKB.has(pid);
- const cpuBreakdown={electron:cpu,core:sumCpu(corePids.filter(pid=>!byPid.has(pid))),host:sumCpu(hostPids.filter(pid=>!byPid.has(pid))),sampler:samplerPid&&!byPid.has(samplerPid)?pidCpu(samplerPid):0};
+ const cpuBreakdown={electron:cpu,core:sumCpu(corePids.filter(pid=>!byPid.has(pid))),host:sumCpu(hostPids.filter(pid=>!byPid.has(pid))),sampler:sumCpu(samplerPids)};
  cpu+=sumCpu(pids);
- const coreMB=sumPids(corePids),hostMB=sumPids(hostPids),samplerMB=samplerPid?sumPids([samplerPid]):0;
+ const coreMB=sumPids(corePids),hostMB=sumPids(hostPids),samplerMB=sumPids(samplerPids);
  const breakdown={mainMB:0,rendererMB:0,gpuMB:0,utilityMB:0,coreMB,hostMB,samplerMB};
  for(const p of list){const key=p.type==='Browser'?'mainMB':p.type==='Tab'?'rendererMB':p.type==='GPU'?'gpuMB':'utilityMB';breakdown[key]+=memKb(p)/1024;}
  const instances={},owners=new Map(),memoryKind=process.platform==='win32'?'private-commit':'working-set';
@@ -90,7 +108,9 @@ async function appMetrics(controller){
  for(const [,r]of running)if(r.status==='running')for(const pid of ownPids(r))owners.set(pid,(owners.get(pid)||0)+1);
  for(const [id,r] of running){
   if(r.status!=='running'||!r.view)continue;
-  let icpu=0,ikb=0,count=0,complete=true;const pages=instancePids(r),own=ownPids(r).filter(pid=>!pages.has(pid));
+  const pages=pagesByInstance.get(id);
+  if(!pages)continue;
+  let icpu=0,ikb=0,count=0,complete=true;const own=ownPids(r).filter(pid=>!pages.has(pid));
   for(const pid of pages){const p=byPid.get(pid);if(!p){complete=false;continue;}icpu+=share.get(pid)||0;ikb+=memKb(p);count++;}
   const allocated=(ids,read)=>ids.reduce((sum,pid)=>sum+read(pid)/(owners.get(pid)||1),0);
   instances[id]={cpu:Math.max(0,Math.min(100,icpu+allocated(own,pidCpu))),memoryMB:ikb/1024+allocated(own,pid=>sumPids([pid])),coreMB:allocated(own.filter(pid=>pid===r.core?.pid),pid=>sumPids([pid])),hostMB:allocated(own.filter(pid=>pid!==r.core?.pid),pid=>sumPids([pid])),sharedCoreUsers:owners.get(r.core?.pid)||1,processes:count,memoryKind,memoryComplete:complete&&[...pages,...own].every(memoryReady),cpuComplete:complete&&[...pages,...own].every(cpuReady)};

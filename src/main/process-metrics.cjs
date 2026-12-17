@@ -44,4 +44,34 @@ class CpuTracker {
   }
 }
 
-module.exports = {parseProcessSamples, CpuTracker};
+// Build one snapshot per sample. Each session includes all of its tabs,
+// popups, extension pages and out-of-process subframes, deduplicated by PID.
+function instancePids(running, webContents) {
+  const sessions = new Map(), pages = new Map();
+  for (const [id, runtime] of running) {
+    if (runtime.status !== 'running') continue;
+    const wc = runtime.view?.webContents;
+    if (!wc || wc.isDestroyed()) continue;
+    const session = wc.session;
+    if (!session) continue;
+    if (!sessions.has(session)) sessions.set(session, new Set());
+    pages.set(id, sessions.get(session));
+  }
+  if (!sessions.size) return pages;
+  for (const wc of webContents.getAllWebContents()) {
+    try {
+      if (wc.isDestroyed()) continue;
+      const pids = sessions.get(wc.session);
+      if (!pids) continue;
+      const pid = wc.getOSProcessId();
+      if (pid > 0) pids.add(pid);
+      for (const frame of wc.mainFrame?.framesInSubtree || []) {
+        const child = frame.osProcessId;
+        if (child > 0) pids.add(child);
+      }
+    } catch {} // A page or subframe may have closed during sampling.
+  }
+  return pages;
+}
+
+module.exports = {parseProcessSamples, CpuTracker, instancePids};

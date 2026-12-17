@@ -32,3 +32,23 @@ test('aborted preparations never create a core process',async()=>{
 test('actual Windows interface inventory has stable identifiers and missing selection is rejected',{skip:process.platform!=='win32'},async()=>{
  const dir=temp();try{const rows=await readInterfaces();assert(rows.length);assert(rows.every(r=>Number.isSafeInteger(r.index)&&r.name));const n=new NodeNetwork(dir);await assert.rejects(n.save({dnsMode:'auto',routeMode:'interface',interfaceName:'Facet missing interface test'}),/未回退/);assert(!fs.existsSync(n.file));}finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('Windows fast inventory and compatibility path return identical connected adapters and route metrics',{skip:process.platform!=='win32'},async()=>{
+ const ps=path.join(process.env.SystemRoot||'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe');
+ const run=require('node:util').promisify(require('node:child_process').execFile);
+ const script=fs.readFileSync(path.join(__dirname,'../src/main/network-interfaces.ps1'),'utf8');
+ const read=async source=>{
+  const encoded=Buffer.from(source,'utf16le').toString('base64');
+  let stdout;
+  try{
+   ({stdout}=await run(ps,['-NoProfile','-NonInteractive','-EncodedCommand',encoded],{windowsHide:true,timeout:20000}));
+  }catch{throw Error('Windows interface inventory process failed');}
+  const rows=JSON.parse(stdout.trim()).sort((a,b)=>a.index-b.index);
+  assert(rows.length>0);
+  return rows;
+ };
+ const fallback=script.replace('try {',"try { throw 'unavailable';");
+ assert.notEqual(fallback,script);
+ const fast=await read(script),legacy=await read(fallback);
+ // Avoid dumping local adapter names on assertion failure.
+ assert(require('node:util').isDeepStrictEqual(fast,legacy),'adapter inventory changed between queries');
+});

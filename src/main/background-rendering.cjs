@@ -15,10 +15,7 @@ function setPageVisible(view,visible){
 // Keep a minimal compositor consumer on the tab's existing debugger session.
 // Skip frames in Chromium before encoding, never subscribe to native bitmaps.
 // A debugger session is scoped to one WebContents and ends on its destruction.
-async function keepDrawing(contents){
- if(process.platform!=='win32'||contents.isDestroyed())return;
- const session=contents.debugger;
- if(!session.isAttached())return;
+async function startDrawing(session){
  const guard=(_event,method,_params,sessionId)=>{
   if(sessionId||method!=='Page.screencastFrame')return;
   session.removeListener('message',guard);
@@ -32,11 +29,46 @@ async function keepDrawing(contents){
   throw error;
  }
 }
+// Run only on the local seed document, after applying layout metrics and
+// before navigating. With a 0x0 surface Chromium starts a 500x500 consumer
+// despite the 2x2 limit. The skipped frames never trigger its size correction.
+// Supply a tiny surface for setup only; leave the page's CSS metrics alone.
+async function prepareDrawing(contents,emptySurface,bounds){
+ if(process.platform!=='win32'||contents.isDestroyed())return;
+ const session=contents.debugger;
+ if(!session.isAttached())return;
+ let temporary=false;
+ if(emptySurface){
+  try{
+   await session.sendCommand('Emulation.setVisibleSize',{width:2,height:2});
+   temporary=true;
+  }catch{} // Chromium versions without this command still need continuous drawing.
+ }
+ try{
+  await startDrawing(session);
+  return true;
+ }catch{
+  return false;
+ }finally{
+  if(temporary&&!contents.isDestroyed()){
+   try{
+    await session.sendCommand('Emulation.setVisibleSize',{width:0,height:0});
+   }catch{
+    // Never navigate with a temporary surface if Chromium rejected the reset.
+    await session.sendCommand('Emulation.setVisibleSize',{width:bounds.width,height:bounds.height});
+   }
+  }
+ }
+}
 function restoreViewport(window,runtime,tab){
  const view=tab?.view,contents=view?.webContents;
  // A hidden RenderWidget may still report 0x0 after restore even with nonzero
  // View bounds. Retain its temporary metrics until that tab is actually shown.
- if(!tab?.backgroundViewport||!contents||contents.isDestroyed()||!view.getVisible()||runtime.viewportTiled||window.isDestroyed()||window.isMinimized()||!window.isVisible()||tab.backgroundViewportClearing)return;
+ if(!tab?.backgroundViewport||!contents||contents.isDestroyed()||runtime.view!==view||!view.getVisible()||runtime.viewportTiled||window.isDestroyed()||window.isMinimized()||!window.isVisible()||tab.backgroundViewportClearing)return;
+ if(runtime.viewportWork){
+  scheduleViewportRestore(window,runtime,tab);
+  return;
+ }
  const bounds=view.getBounds();if(bounds.width<1||bounds.height<1)return;
  tab.backgroundViewportClearing=true;
  contents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride').then(()=>{delete tab.backgroundViewport;}).catch(()=>{}).finally(()=>{delete tab.backgroundViewportClearing;});
@@ -65,4 +97,4 @@ function install(window, runtimes) {
  const dispose=() => {clearTimeout(pending);for(const event of events)window.removeListener(event,changed);window.removeListener('closed',dispose);};
  window.once('closed',dispose);return dispose;
 }
-module.exports={resume,install,scheduleViewportRestore,setPageVisible,keepDrawing};
+module.exports={resume,install,scheduleViewportRestore,setPageVisible,prepareDrawing};

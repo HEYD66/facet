@@ -3,10 +3,10 @@
 // 缩略图模式：只有选中的格子实时显示，其余每 2 秒刷新一次缩略图。已停止的实例只显示占位，不占内存。
 // 注意：本文件在 app.js 之前加载，只能在函数内部引用 app.js 的全局变量（bridge、state、view 等）。
 let gridPrefs=(()=>{try{const v=JSON.parse(localStorage.getItem('facet-grid')||'{}');return {mode:v.mode==='saver'?'saver':'live',filter:v.filter==='running'?'running':'all',cols:[2,3,4,5,6].includes(v.cols)?v.cols:'auto'};}catch{return {mode:'live',filter:'all',cols:'auto'};}})();
-let gridZoom=null,gridMetrics={},gridFocus=null,gridTimer=null,gridFrame=0,gridSig='',gridActive=false,lastBrowserHostSize=null,gridLiveIds=new Set(),gridQuickPoll=0,gridScrollTimer=0,gridScrolling=false,gridLayoutKey='';
+let gridZoom=null,gridMetrics={},gridFocus=null,gridTimer=null,gridFrame=0,gridSig='',gridActive=false,lastBrowserHostSize=null,gridLiveIds=new Set(),gridQuickPoll=0,gridScrollTimer=0,gridThumbDeferred=false,gridLayoutKey='';
 let gridGeometryDirty=true,gridContextKey='',gridRevision=0,gridSentScroll=null,gridPending=null,gridInFlight=false,gridObserver=null,gridResyncUnsub=null,gridZoomOverlayUnsub=null,gridLeaveWork=null;
 const gridThumbCache=new Map();
-let gridThumbBusy=false;
+let gridThumbBusy=false,gridWindowVisible=true,gridFirstPoll=0;
 // 每个格子标题栏里的实例占用（来自 window-bar.js 每 2 秒广播的 facet-metrics）。GPU 由所有实例共用一个进程，无法拆分，只在顶部显示总数。
 function gridResText(id){const m=gridMetrics[id];return m?`CPU ${m.cpuComplete===false?'≥':''}${window.facetPct?window.facetPct(m.cpu):Math.round(m.cpu)+'%'} · ${m.memoryKind==='private-commit'?'提交 ':'内存 '}${m.memoryComplete===false?'≥':''}${window.facetSize?window.facetSize(m.memoryMB):Math.round(m.memoryMB)+' MB'}`:'';}
 function gridResTitle(id){const m=gridMetrics[id];return m?`该实例占用：全部标签页、弹窗、扩展页面共 ${m.processes} 个进程${m.coreMB?`，含 Mihomo 内核约 ${window.facetSize?.(m.coreMB)||Math.round(m.coreMB)+' MB'}`:''}${m.hostMB?`，进程保护约 ${window.facetSize?.(m.hostMB)||Math.round(m.hostMB)+' MB'}`:''}。\n${m.memoryKind==='private-commit'?'内存为私有提交量，不是实际驻留物理内存。':''}CPU 和内存包含代理与进程保护；共享代理按 ${m.sharedCoreUsers||1} 个运行实例分摊，顶部只计一次。${m.cpuComplete===false||m.memoryComplete===false?'≥ 表示正在建立 CPU 基线或采样不完整，仅显示已采集部分。':''}\n共用的 GPU 进程和无法归属实例的后台进程只计入顶部总数。`:'';}
@@ -35,17 +35,64 @@ function gridPlaceZoom(){const content=$('#content'),zoom=content?.querySelector
 function gridSetZoom(id){const content=$('#content');if(!content)return;const x=id&&state.instances.find(i=>i.id===id);gridZoom=x?id:null;content.querySelector('.grid-zoom')?.remove();content.classList.toggle('grid-zoomed',!!gridZoom);
  if(gridZoom){content.insertAdjacentHTML('beforeend',gridZoomHtml(x));gridPlaceZoom();gridPaintThumbs();content.querySelector('.grid-zoom [data-grid-act="unzoom"]')?.focus();}
  gridSendLayout(true);}
-function gridPage(){gridActive=true;const all=state.instances,list=gridRows(),base=gridBaseSize(),running=all.filter(i=>i.status==='running').length,idle=all.filter(i=>i.status==='stopped'||i.status==='error').length,live=gridPrefs.mode==='live';
+function gridPage(){
+ gridEndScrollbar();
+ if(!gridActive&&window.facet?.onGridWheel&&navigator.platform==='Win32'){
+  document.getElementById('content').addEventListener('wheel',gridContentWheel,{passive:false});
+ }
+ gridActive=true;const all=state.instances,list=gridRows(),base=gridBaseSize(),running=all.filter(i=>i.status==='running').length,idle=all.filter(i=>i.status==='stopped'||i.status==='error').length,live=gridPrefs.mode==='live';
  for(const id of [...gridThumbCache.keys()])if(!list.some(i=>i.id===id&&i.status==='running'))gridThumbCache.delete(id);
  if(gridFocus&&!list.some(i=>i.id===gridFocus&&i.status==='running'))gridFocus=null;
  if(!gridFocus)gridFocus=(list.find(i=>i.id===activeId&&i.status==='running')||list.find(i=>i.status==='running'))?.id||null;
- $('#content').innerHTML=`<div class="grid-toolbar"><div class="segments" role="group" aria-label="实例筛选"><button type="button" data-grid-filter="all" class="${gridPrefs.filter!=='running'?'active':''}" aria-pressed="${gridPrefs.filter!=='running'}">全部</button><button type="button" data-grid-filter="running" class="${gridPrefs.filter==='running'?'active':''}" aria-pressed="${gridPrefs.filter==='running'}">正在运行</button></div><div class="segments" role="group" aria-label="格子显示方式"><button data-grid-mode="live" class="${live?'active':''}" aria-pressed="${live}" title="可见的格子都显示真实网页，可直接操作">实时</button><button data-grid-mode="saver" class="${live?'':'active'}" aria-pressed="${!live}" title="所有网页持续运行，选中格实时显示，其余每两秒刷新预览">缩略图</button></div><label class="grid-cols">列数<select id="gridCols" aria-label="列数"><option value="auto" ${gridPrefs.cols==='auto'?'selected':''}>自动</option>${[2,3,4,5,6].map(n=>`<option value="${n}" ${gridPrefs.cols===n?'selected':''}>${n} 列</option>`).join('')}</select></label><span class="grid-hint">${live?'完整可见的格子是真实网页，可直接点击和输入；滚出视野的格子显示缩略图。':'点击格子让它实时显示，其余每 2 秒刷新缩略图，更省 CPU 和显卡。'}</span><span class="grid-count"><b>${running}</b> / ${all.length} 运行</span><button class="btn tiny" data-grid-act="start-all" ${idle?'':'disabled'}>${icon('play')}全部启动</button><button class="btn tiny danger" data-grid-act="stop-all" ${running?'':'disabled'}>${icon('stop')}全部停止</button></div>${list.length?`<div class="grid-board" style="--grid-cols:${gridColumns(list.length)}">${list.map(x=>gridTile(x,base)).join('')}</div>`:`<div class="grid-empty">${gridPrefs.filter==='running'?'<p>暂无正在运行的实例。</p><button class="btn soft" data-view="overview">前往实例管理</button>':`<p>还没有实例。</p><button class="btn primary" data-action="new">${icon('plus')}新建实例</button>`}</div>`}`;
-  if(live){const hint=$('#content .grid-hint');if(hint)hint.textContent='所有运行中的格子都保持实时网页，可直接点击和输入；滚动不会切换缩略图。';}
+ $('#content').innerHTML=`<div class="grid-surface"><div class="grid-toolbar"><div class="segments" role="group" aria-label="实例筛选"><button type="button" data-grid-filter="all" class="${gridPrefs.filter!=='running'?'active':''}" aria-pressed="${gridPrefs.filter!=='running'}">全部</button><button type="button" data-grid-filter="running" class="${gridPrefs.filter==='running'?'active':''}" aria-pressed="${gridPrefs.filter==='running'}">正在运行</button></div><div class="segments" role="group" aria-label="格子显示方式"><button data-grid-mode="live" class="${live?'active':''}" aria-pressed="${live}" title="可见的格子都显示真实网页，可直接操作">实时</button><button data-grid-mode="saver" class="${live?'':'active'}" aria-pressed="${!live}" title="所有网页持续运行，选中格实时显示，其余每两秒刷新预览">缩略图</button></div><label class="grid-cols">列数<select id="gridCols" aria-label="列数"><option value="auto" ${gridPrefs.cols==='auto'?'selected':''}>自动</option>${[2,3,4,5,6].map(n=>`<option value="${n}" ${gridPrefs.cols===n?'selected':''}>${n} 列</option>`).join('')}</select></label><span class="grid-hint">${live?'所有运行中的网页保持实时显示，可直接点击和输入。':'点击格子让它实时显示，其余每 2 秒刷新缩略图，更省 CPU 和显卡。'}</span><span class="grid-count"><b>${running}</b> / ${all.length} 运行</span><button class="btn tiny" data-grid-act="start-all" ${idle?'':'disabled'}>${icon('play')}全部启动</button><button class="btn tiny danger" data-grid-act="stop-all" ${running?'':'disabled'}>${icon('stop')}全部停止</button></div>${list.length?`<div class="grid-board" style="--grid-cols:${gridColumns(list.length)}">${list.map(x=>gridTile(x,base)).join('')}</div>`:`<div class="grid-empty">${gridPrefs.filter==='running'?'<p>暂无正在运行的实例。</p><button class="btn soft" data-view="overview">前往实例管理</button>':`<p>还没有实例。</p><button class="btn primary" data-action="new">${icon('plus')}新建实例</button>`}</div>`}</div>`;
+  if(live){clearTimeout(gridScrollTimer);gridScrollTimer=0;gridThumbDeferred=false;}
   if(gridZoom&&!list.some(i=>i.id===gridZoom))gridZoom=null;$('#content').classList.toggle('grid-zoomed',!!gridZoom);$('#content').classList.toggle('grid-live',live);if(gridZoom){$('#content').insertAdjacentHTML('beforeend',gridZoomHtml(list.find(i=>i.id===gridZoom)));gridPlaceZoom();}
  gridSig=gridSignature();gridLayoutKey='';gridGeometryDirty=true;gridObserver?.disconnect();gridObserver=new ResizeObserver(()=>gridSendLayout(true));gridObserver.observe($('#content'));const board=$('#content .grid-board');if(board)gridObserver.observe(board);if(!gridResyncUnsub)gridResyncUnsub=bridge?.onGridResync?.(revision=>{if(view==='grid'&&revision===gridRevision)gridSendLayout(true);});if(!gridZoomOverlayUnsub)gridZoomOverlayUnsub=bridge?.onGridZoomOverlay?.(msg=>{if(view!=='grid'||!gridZoom)return;if(msg?.type==='unzoom'){gridSetZoom(null);return;}const box=$('#content .grid-zoom-box');if(!box)return;if(msg?.type==='act'&&msg.act){box.querySelector(`[data-grid-act="${CSS.escape(msg.act)}"]`)?.click();return;}const vol=box.querySelector('[data-vol]');if(!vol)return;if(msg?.type==='vol-click')vol.click();else if(msg?.type==='vol-menu')vol.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));});gridPaintThumbs();gridStartTimer();window.facetMetricsNow?.();}
 function gridPaintThumbs(){if(gridPrefs.mode!=='saver')return;for(const el of document.querySelectorAll('.grid-tile,.grid-zoom-box')){const img=el.querySelector('.grid-thumb'),url=gridThumbCache.get(el.dataset.gridId);if(img&&url&&img.getAttribute('src')!==url)img.src=url;}}
-function gridStartTimer(){if(gridPrefs.mode!=='saver'){gridThumbCache.clear();clearInterval(gridTimer);gridTimer=null;return;}if(gridTimer)return;gridTimer=setInterval(gridPollThumbs,2000);setTimeout(gridPollThumbs,350);}
-async function gridPollThumbs(){if(view!=='grid'){gridLeave();return;}if(gridThumbBusy||gridPrefs.mode!=='saver'||document.hidden||!bridge)return;gridThumbBusy=true;const revision=gridRevision;try{const res=await bridge.request('grid-thumbs',{});if(!res?.ok||view!=='grid'||gridPrefs.mode!=='saver'||revision!==gridRevision)return;for(const [id,url] of Object.entries(res.value||{}))if(typeof url==='string'&&url.startsWith('data:image/')&&state.instances.some(x=>x.id===id&&x.status==='running'))gridThumbCache.set(id,url);gridPaintThumbs();}catch{}finally{gridThumbBusy=false;}}
+function gridStopTimer(){
+ clearInterval(gridTimer);gridTimer=null;
+ clearTimeout(gridFirstPoll);gridFirstPoll=0;
+ clearTimeout(gridQuickPoll);gridQuickPoll=0;
+}
+function gridStartTimer(){
+ if(gridPrefs.mode!=='saver')gridThumbCache.clear();
+ if(!gridActive||gridPrefs.mode!=='saver'||!gridWindowVisible||document.hidden){
+  gridStopTimer();
+  return;
+ }
+ if(gridTimer)return;
+ gridTimer=setInterval(gridPollThumbs,2000);
+ gridFirstPoll=setTimeout(()=>{gridFirstPoll=0;gridPollThumbs();},350);
+}
+window.facet?.onWindowVisibility?.(visible=>{
+ gridWindowVisible=visible;
+ if(gridActive)gridStartTimer();
+});
+document.addEventListener('visibilitychange',()=>{if(gridActive)gridStartTimer();});
+async function gridPollThumbs(){
+ if(view!=='grid'){gridLeave();return;}
+ if(gridPrefs.mode!=='saver'||!gridWindowVisible||document.hidden||!bridge)return;
+ if(gridScrollTimer){gridThumbDeferred=true;return;}
+ if(gridThumbBusy)return;
+ gridThumbDeferred=false;
+ gridThumbBusy=true;
+ const revision=gridRevision;
+ try{
+  const res=await bridge.request('grid-thumbs',{});
+  if(!res?.ok||view!=='grid'||gridPrefs.mode!=='saver'||!gridWindowVisible||document.hidden||revision!==gridRevision)return;
+  if(gridScrollTimer||gridThumbDeferred){gridThumbDeferred=true;return;}
+  const running=new Set(state.instances.filter(x=>x.status==='running').map(x=>x.id));
+  for(const [id,url] of Object.entries(res.value||{})){
+   if(typeof url==='string'&&url.startsWith('data:image/')&&running.has(id))gridThumbCache.set(id,url);
+  }
+  gridPaintThumbs();
+ }catch{}finally{
+  gridThumbBusy=false;
+  // A slow capture can finish after the idle callback already ran. Consume
+  // that one pending refresh here instead of waiting for the two-second poll.
+  if(gridThumbDeferred&&!gridScrollTimer&&view==='grid')gridPollThumbs();
+ }
+}
 // 完整布局最多一个请求在途、一个最新状态待发。位置单向发送，主进程合并最新位置，不等待逐帧回执。
 function gridQueue(action,payload){if(action==='grid-scroll'&&gridPending?.action==='grid-layout'&&gridPending.payload.grid.revision===payload.revision)gridPending.payload.grid.scrollTop=payload.scrollTop;else gridPending={action,payload};gridFlush();}
 function gridFlush(){if(gridInFlight||!gridPending)return;const next=gridPending;gridPending=null;gridInFlight=true;const revision=next.payload.grid?.revision??next.payload.revision;
@@ -53,13 +100,169 @@ function gridFlush(){if(gridInFlight||!gridPending)return;const next=gridPending
  let work;try{work=bridge.request(next.action,next.payload);}catch(e){work=Promise.reject(e);}
  Promise.resolve(work).then(res=>{if(!res?.ok)throw Error('宫格布局需重新同步');}).catch(()=>{if(view==='grid'&&revision===gridRevision){gridGeometryDirty=true;gridSentScroll=null;gridPending=null;gridSendLayout();}}).finally(()=>{gridInFlight=false;gridFlush();});}
 // 完整布局只在结构/尺寸/显示状态变化时重建。实时滚动只发送位置，既不读每个格子的 DOM，也不发送实例列表。
-function gridSendPosition(scrollTop){
+let gridPositionEnd=0;
+let gridScrollbar=null,gridDragNumber=0;
+function gridBeginScrollbar(event){
+ if(!gridActive||gridZoom||gridPrefs.mode!=='live'||gridGeometryDirty||gridSentScroll===null||
+    event.button!==0||navigator.platform!=='Win32'||!window.facet?.onGridPosition)return;
+ const content=document.getElementById('content');
+ if(event.target!==content||content.scrollHeight<=content.clientHeight)return;
+ const box=content.getBoundingClientRect();
+ if(event.clientX<box.left+content.clientWidth||event.clientX>=box.right)return;
+ const surface=content.querySelector('.grid-surface'),board=surface?.querySelector('.grid-board');
+ if(!board)return;
+ gridEndScrollbar();
+ gridScrollbar={content,board,toolbar:surface.querySelector('.grid-toolbar'),
+  pointer:event.pointerId,drag:++gridDragNumber,revision:gridRevision,top:content.scrollTop};
+}
+function gridPaintScrollbar(){
+ const s=gridScrollbar;
+ if(!s)return;
+ // The native compositor can fall several frames behind a very fast drag.
+ // Keep the title within one button's width of the scrollbar position.
+ const delta=Math.min(24,Math.max(-24,Math.round(s.content.scrollTop)-s.top));
+ const transform=delta?'translateY('+delta+'px)':'';
+ s.board.style.transform=s.toolbar.style.transform=transform;
+}
+function gridEndScrollbar(event){
+ const s=gridScrollbar;
+ if(!s||event?.pointerId!=null&&s.pointer!==event.pointerId)return;
+ gridScrollbar=null;
+ s.board.style.transform=s.toolbar.style.transform='';
+ if(!event||!gridActive||gridZoom||gridGeometryDirty||gridPrefs.mode!=='live'||s.revision!==gridRevision)return;
+ clearTimeout(gridPositionEnd);gridPositionEnd=0;
+ gridSentScroll=Math.round(s.content.scrollTop);
+ gridQueue('grid-scroll',{revision:gridRevision,scrollTop:gridSentScroll,settled:true});
+}
+document.addEventListener('pointerdown',gridBeginScrollbar,true);
+document.addEventListener('pointerup',gridEndScrollbar,true);
+document.addEventListener('pointercancel',gridEndScrollbar,true);
+window.addEventListener('blur',gridEndScrollbar);
+window.facet?.onGridPosition?.(({revision,drag,top})=>{
+ if(!gridScrollbar||!gridPositionEnd||revision!==gridRevision||gridScrollbar.drag!==drag||!Number.isFinite(top))return;
+ gridScrollbar.top=top;
+ gridPaintScrollbar();
+});
+function gridSendPosition(scrollTop,notch=false){
  if(scrollTop===gridSentScroll)return;
  gridSentScroll=scrollTop;
- gridQueue('grid-scroll',{revision:gridRevision,scrollTop});
+ if(notch){
+  clearTimeout(gridPositionEnd);gridPositionEnd=0;
+  gridQueue('grid-scroll',{revision:gridRevision,scrollTop,notch:true});
+  return;
+ }
+ gridQueue('grid-scroll',{revision:gridRevision,scrollTop,...(gridScrollbar?{drag:gridScrollbar.drag}:{})});
+ if(gridPrefs.mode!=='live'||gridZoom||navigator.platform!=='Win32')return;
+ // A busy Windows UI thread may only receive the last move after its native
+ // settle timer has fired for an earlier position. Mark the end at the source.
+ const revision=gridRevision;
+ clearTimeout(gridPositionEnd);
+ gridPositionEnd=setTimeout(()=>{
+  gridPositionEnd=0;
+  if(!gridActive||view!=='grid'||gridGeometryDirty||revision!==gridRevision||gridZoom||modal||
+     gridPrefs.mode!=='live'||Math.round(document.getElementById('content').scrollTop)!==scrollTop)return;
+  // A user can pause with the button still held. Returning the headers to
+  // the exact target must not depend on another compositor notification.
+  if(gridScrollbar){
+   gridScrollbar.top=scrollTop;
+   gridPaintScrollbar();
+  }
+  gridQueue('grid-scroll',{revision,scrollTop,settled:true});
+ },32);
+}
+// Chromium snaps each scroll to device pixels. Preserve the requested CSS
+// position across small wheel deltas, but follow any independent scrollbar move.
+const gridWheelTargets=new WeakMap();
+function gridScrollByWheel(content,delta,horizontal=false){
+ const current=horizontal?content.scrollLeft:content.scrollTop;
+ const previous=gridWheelTargets.get(content);
+ const base=previous?.revision===gridRevision&&Math.abs(previous.position-current)<=0.5/devicePixelRatio+0.001?previous.position:current;
+ const max=horizontal?content.scrollWidth-content.clientWidth:content.scrollHeight-content.clientHeight;
+ const position=Math.max(0,Math.min(max,base+delta));
+ const now=performance.now();
+ gridWheelTargets.set(content,{position,revision:gridRevision,at:now});
+ content.scrollTo({[horizontal?'left':'top']:position,behavior:'instant'});
+ // A single mouse notch already has a final destination. Avoid attaching a
+ // temporary animation layer for it. A burst can still coalesce in main.
+ if(content.id==='content'&&navigator.platform==='Win32'&&gridPrefs.mode==='live'&&
+    Math.abs(delta)>=99&&(!previous||previous.revision!==gridRevision||now-previous.at>120)&&
+    !gridGeometryDirty&&gridSentScroll!==null&&bridge){
+  gridSendPosition(Math.round(content.scrollTop),true);
+ }
+}
+const gridOuterRegions='#workspaceHead,#sidebar,.app > .footer,.app > .titlebar,#windowBar';
+function gridOuterWheel(e){
+ if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||Math.abs(e.deltaY)<=Math.abs(e.deltaX))return;
+ const unit=e.deltaMode===1?16:e.deltaMode===2?document.getElementById('content').clientHeight:1;
+ gridBoardWheel('dom',gridRevision,e.clientX,e.clientY,e.deltaY*unit,e);
+}
+for(const region of document.querySelectorAll(gridOuterRegions)){
+ region.addEventListener('wheel',gridOuterWheel,{passive:false});
+}
+// A Windows wheel can reach both the native window hook and Chromium's DOM
+// handler, in either order. Match only the opposite delivery at the same point.
+// A single DOM event can represent multiple small native wheel messages.
+const gridWheelReceipts=[];
+function gridWheelDelta(source,revision,x,y,deltaY,now){
+ while(gridWheelReceipts.length&&(now-gridWheelReceipts[0].at>120||gridWheelReceipts[0].revision!==revision))gridWheelReceipts.shift();
+ for(const receipt of gridWheelReceipts){
+  if(receipt.source===source||Math.abs(x-receipt.x)>2||Math.abs(y-receipt.y)>2||receipt.remaining*deltaY<=0)continue;
+  const matched=Math.sign(deltaY)*Math.min(Math.abs(deltaY),Math.abs(receipt.remaining));
+  receipt.remaining-=matched;
+  deltaY-=matched;
+  if(Math.abs(deltaY)<0.001)return 0;
+ }
+ if(gridWheelReceipts.length>=64)gridWheelReceipts.shift();
+ gridWheelReceipts.push({source,revision,x,y,remaining:deltaY,at:now});
+ return deltaY;
+}
+function gridBoardWheel(source,revision,x,y,deltaY,event){
+ if(!gridActive||view!=='grid'||gridZoom||modal||gridRevision!==revision)return;
+ const content=document.getElementById('content'),target=event?.target||document.elementFromPoint(x,y);
+ if(!target||!content||target.closest('input,select,textarea,[contenteditable],dialog,.menu'))return;
+ const region=target.closest(gridOuterRegions);
+ if(!region&&!content.contains(target))return;
+ if(document.querySelector('dialog[open],details.row-menu[open]'))return;
+ const remaining=gridWheelDelta(source,revision,x,y,deltaY,performance.now());
+ if(!remaining){
+  if(event?.cancelable)event.preventDefault();
+  return;
+ }
+ // Preserve the strip's horizontal scroll and sidebar's local scroll. If
+ // Chromium received the original event, let its normal handlers consume it.
+ // If only the native window received it, scroll that same region directly.
+ const strip=target.closest('#tabs');
+ const horizontal=strip&&strip.scrollWidth>strip.clientWidth;
+ const local=region?.id==='sidebar'&&(remaining<0?region.scrollTop>0:region.scrollTop+region.clientHeight<region.scrollHeight-1);
+ if(horizontal||local){
+  if(event&&remaining===deltaY)return;
+  if(event?.cancelable)event.preventDefault();
+  gridScrollByWheel(horizontal?strip:region,remaining,!!horizontal);
+  return;
+ }
+ if(content.scrollHeight<=content.clientHeight)return;
+ if(event?.cancelable)event.preventDefault();
+ if(region||!event||event.cancelable)gridScrollByWheel(content,remaining);
+}
+window.facet?.onGridWheel?.(({revision,x,y,deltaY})=>gridBoardWheel('native',revision,x,y,deltaY));
+function gridContentWheel(e){
+ if(e.defaultPrevented||e.ctrlKey||e.shiftKey||e.altKey||e.metaKey||e.deltaMode!==0||Math.abs(e.deltaY)<=Math.abs(e.deltaX))return;
+ gridBoardWheel('dom',gridRevision,e.clientX,e.clientY,e.deltaY,e);
 }
 function gridOnScroll(content){
- if(gridPrefs.mode!=='live'||gridGeometryDirty||gridSentScroll===null||!bridge)return gridSendLayout();
+ if(gridScrollbar)gridPaintScrollbar();
+ if(gridPrefs.mode==='saver'&&!gridZoom){
+  // Defer preview work without rebuilding the layout or hiding the focused page.
+  // Newly visible tiles may have no preview yet, or an older cached image.
+  // Refresh the visible set once when scrolling stops.
+  gridThumbDeferred=true;
+  clearTimeout(gridScrollTimer);
+  gridScrollTimer=setTimeout(()=>{
+   gridScrollTimer=0;
+   if(gridThumbDeferred)gridPollThumbs();
+  },180);
+ }
+ if(gridZoom||gridGeometryDirty||gridSentScroll===null||!bridge)return gridSendLayout();
  gridSendPosition(Math.round(content.scrollTop));
 }
 function gridSendLayout(invalidate=false){if(invalidate)gridGeometryDirty=true;if(view!=='grid'||!bridge||gridFrame)return;gridFrame=requestAnimationFrame(()=>{gridFrame=0;if(view!=='grid')return;const content=$('#content');if(!content)return;
@@ -67,21 +270,28 @@ function gridSendLayout(invalidate=false){if(invalidate)gridGeometryDirty=true;i
  const c=content.getBoundingClientRect(),covered=!!modal||!!document.querySelector('dialog[data-browser-overlay][open],details.row-menu[open]'),tiles=[],scrollTop=Math.round(content.scrollTop),base=gridBaseSize();
  const viewport={x:Math.round(c.x),y:Math.round(c.y),width:content.clientWidth,height:content.clientHeight};
  const contextKey=JSON.stringify({viewport,height:content.scrollHeight,base,covered,zoom:gridZoom,mode:gridPrefs.mode,focus:gridFocus,cols:gridPrefs.cols});
- if(gridPrefs.mode==='live'&&!gridGeometryDirty&&contextKey===gridContextKey){gridSendPosition(scrollTop);return;}
+ if(!gridZoom&&!gridGeometryDirty&&contextKey===gridContextKey){gridSendPosition(scrollTop);return;}
+ gridEndScrollbar();
  const instances=new Map(state.instances.map(x=>[x.id,x]));
  gridPlaceZoom();const zoomBody=gridZoom&&content.querySelector('.grid-zoom-body');
  for(const el of content.querySelectorAll('.grid-tile')){const x=instances.get(el.dataset.gridId);if(x?.status!=='running')continue;if(zoomBody&&x.id===gridZoom){const z=zoomBody.getBoundingClientRect();if(z.width>=40&&z.height>=30)tiles.push({id:x.id,x:Math.round(z.x)-viewport.x,y:Math.round(z.y)-viewport.y+scrollTop,width:Math.round(z.width),height:Math.round(z.height),live:!covered,zoom:true});continue;}const b=el.querySelector('.grid-body')?.getBoundingClientRect();if(!b||b.width<40||b.height<30)continue;
   const inside=b.top>=c.top-0.5&&b.bottom<=c.bottom+0.5&&b.left>=c.left-0.5&&b.right<=c.right+0.5;
    // 实时模式下放大不再隐藏背景实例（由原生遮罩覆盖背景），避免放大/还原触发全员 visibilitychange 续期风暴。
-   const live=gridPrefs.mode==='live'?!covered:(!gridScrolling&&!covered&&!zoomBody&&inside&&gridFocus===x.id);
+   const live=gridPrefs.mode==='live'?!covered:(!covered&&!zoomBody&&inside&&gridFocus===x.id);
    tiles.push({id:x.id,x:Math.round(b.x)-viewport.x,y:Math.round(b.y)-viewport.y+scrollTop,width:Math.round(b.width),height:Math.round(b.height),live});}
   let zoomOverlay=null;
   if(gridPrefs.mode==='live'&&zoomBody&&!covered){const zoomBox=content.querySelector('.grid-zoom-box');if(zoomBox){const zr=zoomBox.getBoundingClientRect(),attrs={};for(const attr of document.documentElement.attributes)if(/^(class|style|data-[a-z0-9-]+)$/.test(attr.name))attrs[attr.name]=attr.value;zoomOverlay={html:zoomBox.outerHTML,attrs,box:{x:Math.round(zr.x)-viewport.x,y:Math.round(zr.y)-viewport.y,width:Math.round(zr.width),height:Math.round(zr.height)}};}}
-  // overlay：缩略图模式下有弹窗、菜单、放大或正在滚动，主进程不得为补首帧临时显示原生网页。
-  const payload={coordinates:'content',mode:gridPrefs.mode,overlay:gridPrefs.mode==='saver'&&(covered||!!zoomBody||gridScrolling),zoomOverlay,base,viewport,scrollTop,scrollHeight:content.scrollHeight,tiles},key=JSON.stringify(payload);if(gridGeometryDirty||key!==gridLayoutKey){gridLayoutKey=key;payload.revision=++gridRevision;gridSentScroll=scrollTop;gridQueue('grid-layout',{grid:payload});}gridGeometryDirty=false;gridContextKey=contextKey;
+  // 弹窗、菜单或放大期间禁止补首帧，滚动期间由主进程立即取消临时显示。
+  const payload={coordinates:'content',mode:gridPrefs.mode,saverFocus:gridPrefs.mode==='saver'?gridFocus:null,overlay:gridPrefs.mode==='saver'&&(covered||!!zoomBody),zoomOverlay,base,viewport,scrollTop,scrollHeight:content.scrollHeight,tiles},key=JSON.stringify(payload);if(gridGeometryDirty||key!==gridLayoutKey){gridLayoutKey=key;payload.revision=++gridRevision;gridSentScroll=scrollTop;gridQueue('grid-layout',{grid:payload});}gridGeometryDirty=false;gridContextKey=contextKey;
  // 缩略图模式中有格子从实时切到缩略图时尽快刷新一次。
   const live=new Set(tiles.filter(t=>t.live).map(t=>t.id));if(gridPrefs.mode==='saver'&&[...gridLiveIds].some(id=>!live.has(id))&&!gridQuickPoll)gridQuickPoll=setTimeout(()=>{gridQuickPoll=0;gridPollThumbs();},120);gridLiveIds=live;});}
-function gridLeave(){gridThumbCache.clear();if(!gridActive)return gridLeaveWork||Promise.resolve();gridActive=false;gridZoom=null;gridScrolling=false;gridLayoutKey='';gridContextKey='';gridGeometryDirty=true;gridSentScroll=null;gridPending=null;gridRevision++;gridObserver?.disconnect();gridObserver=null;gridResyncUnsub?.();gridResyncUnsub=null;gridZoomOverlayUnsub?.();gridZoomOverlayUnsub=null;clearTimeout(gridScrollTimer);gridScrollTimer=0;$('#content')?.classList.remove('grid-zoomed','grid-live');gridLiveIds=new Set();clearTimeout(gridQuickPoll);gridQuickPoll=0;clearInterval(gridTimer);gridTimer=null;if(gridFrame){cancelAnimationFrame(gridFrame);gridFrame=0;}const work=Promise.resolve(bridge?.request('grid-layout',{grid:null})).catch(()=>{}).finally(()=>{if(gridLeaveWork===work)gridLeaveWork=null;});gridLeaveWork=work;return work;}
+function gridLeave(){
+ gridEndScrollbar();
+ if(!gridActive)return gridLeaveWork||Promise.resolve();
+ clearTimeout(gridPositionEnd);gridPositionEnd=0;
+ document.getElementById('content')?.removeEventListener('wheel',gridContentWheel);
+ gridWheelReceipts.length=0;
+ gridThumbCache.clear();gridActive=false;gridZoom=null;gridThumbDeferred=false;gridLayoutKey='';gridContextKey='';gridGeometryDirty=true;gridSentScroll=null;gridPending=null;gridRevision++;gridObserver?.disconnect();gridObserver=null;gridResyncUnsub?.();gridResyncUnsub=null;gridZoomOverlayUnsub?.();gridZoomOverlayUnsub=null;clearTimeout(gridScrollTimer);gridScrollTimer=0;$('#content')?.classList.remove('grid-zoomed','grid-live');gridLiveIds=new Set();gridStopTimer();if(gridFrame){cancelAnimationFrame(gridFrame);gridFrame=0;}const work=Promise.resolve(bridge?.request('grid-layout',{grid:null})).catch(()=>{}).finally(()=>{if(gridLeaveWork===work)gridLeaveWork=null;});gridLeaveWork=work;return work;}
 function gridSetFocus(id){if(gridFocus===id)return;gridFocus=id;document.querySelectorAll('.grid-tile').forEach(el=>el.classList.toggle('focused',gridPrefs.mode==='saver'&&el.dataset.gridId===gridFocus));gridSendLayout(true);}
 document.addEventListener('click',async e=>{if(view!=='grid')return;const t=e.target;
  const scope=t.closest('[data-grid-filter]');if(scope){const next=scope.dataset.gridFilter;if(['all','running'].includes(next)&&gridPrefs.filter!==next){gridPrefs.filter=next;gridZoom=null;gridSave();render(true);$('#content').scrollTop=0;gridSendLayout(true);}return;}

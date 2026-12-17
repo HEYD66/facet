@@ -60,6 +60,10 @@ class LanInput {
     ]).finally(() => clearTimeout(timer));
   }
   // Size of the page's viewport in its own pixels; the picture on the phone shows exactly this area.
+  invalidateSize(contents) {
+    // A size read started before a rotation can also finish after it.
+    this.sizes.set(contents, {at: -Infinity});
+  }
   async viewport(contents) {
     const known = this.sizes.get(contents);
     if (known && Date.now() - known.at < SIZE_TTL_MS) return known;
@@ -78,7 +82,7 @@ class LanInput {
     }
     if (!(width > 0 && height > 0)) throw Error('页面还没有大小');
     const size = {width, height, at: Date.now()};
-    this.sizes.set(contents, size);
+    if (this.sizes.get(contents) === known) this.sizes.set(contents, size);
     return size;
   }
   // The page is treated as the one in use: its fields take text and show the caret although the computer's
@@ -90,11 +94,12 @@ class LanInput {
     catch { this.attended.delete(contents); }
   }
   release(contents) {
+    if (contents) this.invalidateSize(contents);
     if (!contents || !this.attended.delete(contents) || !this.usable(contents)) return;
     contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: false}).catch(() => {});
   }
   // Requests for one page are carried out in the order they came. Returns false when the request was not taken.
-  apply(contents, message) {
+  apply(contents, message, current = () => true, tile = null) {
     const input = cleanInput(message);
     if (!input || !this.usable(contents)) return false;
     const chain = this.chains.get(contents) || {tail: Promise.resolve(), pending: 0};
@@ -102,29 +107,40 @@ class LanInput {
     // A page that has stopped answering must not collect an endless queue; swipes are dropped first.
     if (chain.pending >= MAX_PENDING || input.kind === 'scroll' && chain.pending >= 8) return false;
     chain.pending++;
-    chain.tail = chain.tail.then(() => this.perform(contents, input)).catch(() => {}).finally(() => { chain.pending--; });
+    chain.tail = chain.tail.then(() => this.perform(contents, input, current, tile)).catch(() => {}).finally(() => { chain.pending--; });
     return true;
   }
-  async perform(contents, input) {
-    if (!this.usable(contents)) return;
+  async perform(contents, input, current, tile) {
+    if (!current() || !this.usable(contents)) return;
     await this.attend(contents);
+    if (!current()) return;
     const send = (method, params) => this.command(contents, method, params);
     if (input.kind === 'text') { await send('Input.insertText', {text: input.text}); return; }
     if (input.kind === 'key') {
       const {key, code, vk, text} = KEYS[input.key], base = {key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk};
       for (let i = 0; i < input.repeat; i++) {
+        if (!current()) return;
         await send('Input.dispatchKeyEvent', text ? {type: 'keyDown', ...base, text, unmodifiedText: text} : {type: 'rawKeyDown', ...base});
         await send('Input.dispatchKeyEvent', {type: 'keyUp', ...base});
       }
       return;
     }
-    const {width, height} = await this.viewport(contents);
+    // The grid presents the normal CSS layout at a smaller scale. Mouse
+    // coordinates refer to the picture's actual surface in device-independent
+    // pixels, including any margins around a fixed-size page.
+    // The wheel's target is on that surface too, but Chromium scrolls the
+    // document by the requested number of layout pixels even inside a tile.
+    const layout = tile && input.kind !== 'scroll' ? tile : await this.viewport(contents);
+    const {width, height} = tile || layout;
+    if (!current()) return;
     const x = Math.min(width - 1, Math.max(0, Math.round(input.x * width))), y = Math.min(height - 1, Math.max(0, Math.round(input.y * height)));
     if (input.kind === 'scroll') {
-      await send('Input.dispatchMouseEvent', {type: 'mouseWheel', x, y, button: 'none', buttons: 0, deltaX: Math.round(input.dx * width), deltaY: Math.round(input.dy * height)});
+      await send('Input.dispatchMouseEvent', {type: 'mouseWheel', x, y, button: 'none', buttons: 0, deltaX: Math.round(input.dx * layout.width), deltaY: Math.round(input.dy * layout.height)});
       return;
     }
     await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'none', buttons: 0});
+    if (!current()) return;
+    // Once pressed, always send the matching release to this same page.
     await send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1});
     await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1});
   }

@@ -39,15 +39,28 @@
   meter.querySelector('[data-mem-label]').textContent=v.memoryKind==='private-commit'?'内存提交':'内存';
   const d=v.breakdown,c=v.cpuBreakdown;meter.title=`全应用占用（含所有实例及公共进程）。\n`+(d?`内存分项：网页/扩展/界面 ${size(d.rendererMB)}；主进程 ${size(d.mainMB)}；GPU 进程 ${size(d.gpuMB)}；网络等 ${size(d.utilityMB)}；代理 ${size(d.coreMB)}；进程保护 ${size(d.hostMB)}；采样 ${size(d.samplerMB)}。\n`:'')+(c?`CPU 分项：Electron ${pct(c.electron)}；代理 ${pct(c.core)}；进程保护 ${pct(c.host)}；采样 ${pct(c.sampler)}。\n`:'')+`共 ${v.totalProcesses??v.processes+v.cores} 个进程。${v.memoryKind==='private-commit'?'内存为私有提交量（不是实际驻留物理内存）':'内存为工作集'}；代理与辅助进程每 5 秒采样。${v.memoryComplete===false?'部分进程内存采样失败，≥ 表示仅已采集部分。':''}\nCPU 按总逻辑核数折算，包含代理与辅助进程。${v.cpuComplete===false?'CPU 正在建立采样基线或部分采样不可用，≥ 表示仅已采集部分。':''}共享代理按运行实例分摊，顶部只计一次。GPU 为最忙引擎利用率，GPU 进程内存不是专用显存。`;
  };
- const wanted=()=>!document.hidden&&(custom||(typeof view!=='undefined'&&view==='grid'));
+ // An unthrottled control document can stay "visible" after native minimize.
+ // Only the resource meter pauses. Page timers and rendering are independent.
+ let windowVisible=true;
+ const wanted=()=>windowVisible&&!document.hidden&&(custom||(typeof view!=='undefined'&&view==='grid'));
  let busy=false;
  const tick=async()=>{
   if(busy||!wanted())return;busy=true;
-  try{const r=await api.request('app-metrics');if(r?.ok&&r.value){show(r.value);window.dispatchEvent(new CustomEvent('facet-metrics',{detail:r.value}));}}
+  try{const r=await api.request('app-metrics');if(r?.ok&&r.value&&wanted()){show(r.value);window.dispatchEvent(new CustomEvent('facet-metrics',{detail:r.value}));}}
   catch{}finally{busy=false;}
  };
- setInterval(tick,2000);
- document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
+ let timer=null;
+ const sync=()=>{
+  if(!windowVisible||document.hidden){
+   clearInterval(timer);
+   timer=null;
+  }else if(!timer){
+   timer=setInterval(tick,2000);
+   tick();
+  }
+ };
+ api.onWindowVisibility?.(visible=>{windowVisible=visible;sync();});
+ document.addEventListener('visibilitychange',sync);
  window.facetMetricsNow=tick;
- tick();
+ sync();
 })();

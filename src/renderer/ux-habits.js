@@ -96,7 +96,7 @@ document.addEventListener('keydown',async e=>{
  if(key==='t'){e.preventDefault();await browserTabAction('tab-new');return;}if(key==='w'){e.preventDefault();await browserTabAction('tab-close',current()?.activeTabId);return;}
  if(key==='Enter'&&view==='environment'){const save=$('[data-ux="save-environment"]');if(!save)return;e.preventDefault();if(save.disabled)toast(savingEnvironments.has(activeId)?'正在保存，请稍候':'没有需要保存的修改');else save.click();}
 });
-document.addEventListener('wheel',e=>{const tabs=e.target.closest?.('#tabs');if(!tabs||e.ctrlKey||Math.abs(e.deltaY)<=Math.abs(e.deltaX)||tabs.scrollWidth<=tabs.clientWidth)return;tabs.scrollLeft+=e.deltaY;e.preventDefault();},{passive:false});
+document.addEventListener('wheel',e=>{const tabs=e.target.closest?.('#tabs');if(e.defaultPrevented||!tabs||e.ctrlKey||Math.abs(e.deltaY)<=Math.abs(e.deltaX)||tabs.scrollWidth<=tabs.clientWidth)return;tabs.scrollLeft+=e.deltaY;e.preventDefault();},{passive:false});
 document.addEventListener('toggle',e=>{if(e.target.matches?.('details.advanced-environment')){advancedEnvironmentOpen=e.target.open;scheduleUiSave();}},true);
 for(const type of ['click','change','input'])document.addEventListener(type,scheduleUiSave,true);
 window.addEventListener('beforeunload',saveUiState);

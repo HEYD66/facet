@@ -7,6 +7,70 @@ const {DiagnosticHistory} = require('../src/main/diagnostic-history.cjs');
 const {Library} = require('../src/main/library.cjs');
 const {summaries} = require('../src/main/node-evidence.cjs');
 
+test('title patches keep the baseline in sync without publishing unrelated state',()=>{
+ const contents=new EventEmitter(),sent=[];
+ contents.send=(name,payload)=>sent.push([name,structuredClone(payload)]);
+ const publisher=new ControlState(contents);
+ const tabs=[{id:'a',title:'old',url:'https://example.org/'},{id:'b',title:'',url:'about:blank'}];
+ const row={id:'first',status:'running',activeTabId:'a',title:'old',tabs};
+ const rows=[row,{...row,id:'second',tabs:structuredClone(tabs)}],library=[];
+ const runtime={...row,tabs:new Map(tabs.map(tab=>[tab.id,{...tab}]))};
+ const live=new Map([['first',runtime]]);
+ const send=()=>publisher.titles(new Set(['first']),rows,live);
+ assert(!send());
+ publisher.send({instances:rows,library});
+ runtime.title=runtime.tabs.get('a').title='changed';
+ assert(!publisher.titles(new Set(['first','second']),rows,live),'no partial update if a later instance was closed');
+ assert(!publisher.titles(new Set(['first']),rows.toReversed(),live));
+ assert.equal(publisher.previous.instances[0].title,'old');
+ assert(send());
+ assert.deepEqual(sent[1],['core:state-delta',{changes:{},titles:[
+  {index:0,id:'first',title:'changed',changes:[['a','changed'],['b','新标签页']]}
+ ]}]);
+ assert(send());
+ row.title=tabs[0].title='changed';
+ tabs[1].title='新标签页';
+ publisher.send({instances:rows,library});
+ assert.equal(sent.length,2,'the next full comparison sees no stale fields');
+ runtime.tabs.get('b').title='background';
+ assert(send());
+ assert.deepEqual(sent.at(-1)[1].titles[0].changes,[['b','background']]);
+ runtime.activeTabId='b';assert(!send());
+ runtime.activeTabId='a';runtime.tabs=new Map([...runtime.tabs].reverse());assert(!send());
+ runtime.tabs=new Map([...runtime.tabs].reverse());
+ runtime.tabs.get('b').url='https://example.org/next';assert(!send());
+ runtime.tabs.delete('b');assert(!send());
+ contents.emit('did-start-loading');assert(!send());
+ publisher.dispose();
+});
+
+test('selection sends a single field, preserves pending row differences and requires the same list', () => {
+  const contents = new EventEmitter(), sent = [];
+  contents.send = (channel,payload) => sent.push([channel,structuredClone(payload)]);
+  const publisher = new ControlState(contents);
+  const rows = [{id:'a',title:'a'},{id:'b',title:'b'}];
+  assert.equal(publisher.select('b',rows),false);
+  publisher.send({library:[],activeId:'a',instances:rows});
+  rows[0].title='changed';
+  assert.equal(publisher.select('b',rows),true);
+  assert.equal(publisher.select('b',rows),true);
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[1],['core:state-delta',{changes:{activeId:'b'}}]);
+  publisher.send({library:publisher.previous.library,activeId:'b',instances:rows});
+  assert.deepEqual(sent[2][1],{changes:{},updates:[[0,rows[0]]]});
+  assert.equal(publisher.select(null,rows.toReversed()),false);
+  assert.equal(publisher.select(null,rows.slice(1)),false);
+  assert.equal(publisher.select(null,rows),true);
+  assert.deepEqual(sent.at(-1)[1].changes,{activeId:null});
+  contents.emit('did-finish-load');
+  assert.equal(publisher.select('a',rows),false);
+  publisher.send({library:[],activeId:'a',instances:rows});
+  contents.send=()=>{throw Error('closed');};
+  assert.throws(()=>publisher.select('b',rows),/closed/);
+  assert.equal(publisher.previous,null);
+  publisher.dispose();
+});
+
 test('one full baseline per document, dirty rows only, reset after reload and release on close', () => {
   const contents = new EventEmitter(), sent = [];
   contents.send = (channel,payload) => sent.push([channel,structuredClone(payload)]);

@@ -3,5 +3,5 @@
 const {contextBridge, ipcRenderer} = require('electron');
 contextBridge.exposeInMainWorld('facetCast', Object.freeze({
   signal: (id, data) => ipcRenderer.send('lan-cast:signal', String(id), data),
-  ended: id => ipcRenderer.send('lan-cast:ended', String(id))
+  ended: (id, n) => ipcRenderer.send('lan-cast:ended', String(id), n)
 }));

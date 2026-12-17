@@ -18,8 +18,8 @@ app.whenReady().then(async()=>{
  try{
   server=http.createServer((_req,res)=>res.end('<!doctype html><title>Viewport bounds</title><style>html,body{margin:0;background:rgb(25,130,75)}button{position:fixed;right:0;bottom:0;width:100px;height:50px;background:rgb(200,51,68);border:0}.edge{position:fixed;width:40px;height:40px}.top{right:0;top:0;background:rgb(31,80,201)}.bottom{left:0;bottom:0;background:rgb(230,180,30)}</style><input id="draft"><div class="edge top"></div><div class="edge bottom"></div><button id="corner" onclick="window.clicks=(window.clicks||0)+1">Click</button><script>window.identity=Math.random()</script>'));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  win=new BrowserWindow({show:true,width:1600,height:1000,backgroundColor:'#202020',webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true}});
-  win.setPosition(0,0);win.setAlwaysOnTop(true);
+  win=new BrowserWindow({show:false,width:1600,height:1000,backgroundColor:'#202020',webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true}});
+  win.showInactive();
   const view=new WebContentsView({webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true}});win.contentView.addChildView(view);
   const wc=view.webContents;
   const [cw,ch]=win.getContentSize();view.setBounds({x:0,y:0,width:cw,height:ch});
@@ -49,13 +49,25 @@ app.whenReady().then(async()=>{
    const image=await wc.capturePage();assertPaint(image,label);
    if(save){
     fs.writeFileSync(path.join(root,label+'.png'),image.toPNG());
-    // Check actual desktop composition too: a WebContents capture alone can
-    // hide a backing-surface size mismatch when emulated DPR differs from OS.
+    // Inspect the composited native window, including the embedded view. A
+    // screen capture can be black on lock or show an unrelated covering app.
     const display=screen.getDisplayMatching(win.getBounds()),sf=display.scaleFactor;
-    const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(display.size.width*sf),height:Math.round(display.size.height*sf)}}),source=sources.find(s=>s.display_id===String(display.id));
-    assert(source,'native test display capture available');
-    const cb=win.getContentBounds(),vb=view.getBounds(),rect={x:Math.round((cb.x+vb.x-display.bounds.x)*sf),y:Math.round((cb.y+vb.y-display.bounds.y)*sf),width:Math.round(vb.width*sf),height:Math.round(vb.height*sf)};
-    const native=source.thumbnail.crop(rect);fs.writeFileSync(path.join(root,label+'-native.png'),native.toPNG());assertPaint(native,label+' native');
+    const wb=win.getBounds(),cb=win.getContentBounds(),vb=view.getBounds();
+    const thumbnailSize={width:Math.ceil(wb.width*sf),height:Math.ceil(wb.height*sf)};
+    let composed;
+    for(let i=0;i<5;i++){
+     const sources=await desktopCapturer.getSources({types:['window'],thumbnailSize});
+     composed=sources.find(s=>s.id===win.getMediaSourceId())?.thumbnail;
+     if(composed&&!composed.isEmpty())break;
+     await new Promise(resolve=>setTimeout(resolve,120));
+    }
+    assert(composed&&!composed.isEmpty(),'composited test window capture available');
+    const size=composed.getSize();
+    // Windows omits invisible resize borders and keeps the title bar. The
+    // content area touches the bottom of the captured client window.
+    const scale=size.width/cb.width,top=size.height-cb.height*scale;
+    const rect={x:Math.round(vb.x*scale),y:Math.round(top+vb.y*scale),width:Math.round(vb.width*scale),height:Math.round(vb.height*scale)};
+    const native=composed.crop(rect);fs.writeFileSync(path.join(root,label+'-native.png'),native.toPNG());assertPaint(native,label+' native');
    }
   };
   const apply=async()=>{

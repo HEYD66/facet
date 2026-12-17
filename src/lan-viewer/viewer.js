@@ -13,6 +13,7 @@
   const VIEWS = ['home', 'tabs', 'ai', 'me'];
   let socket = null, peer = null, watching = null, instances = [], attempts = 0, described = false, queued = [], closedFor = '', connections = 0;
   let page = null, mirrored = '', gesture = null, glide = 0, swipe = null, noteTimer = 0, sentView = '', viewTimer = 0, round;
+  let firstFrameTimer = 0, retriedPicture = false;
   // The instance the phone's own pages are about, the one the computer was last told, its tabs, the shortcuts.
   let current = '', told = '', tabsInfo = null, sites = [], editing = false, toastTimer = 0, shown = 'home', fresh = false;
   try { current = localStorage.getItem('facet-instance') || ''; } catch {}
@@ -223,6 +224,12 @@
   }
 
   function closePeer() {
+    clearTimeout(firstFrameTimer);
+    firstFrameTimer = 0;
+    gesture = null;
+    swipe = null;
+    stopGlide();
+    round = undefined;
     if (peer) { peer.ontrack = peer.onicecandidate = peer.onconnectionstatechange = null; try { peer.close(); } catch {} }
     peer = null;
     described = false;
@@ -231,6 +238,7 @@
   }
   function watch(id) {
     if (!RTC) { toast(NO_PICTURE); return; }
+    retriedPicture = false;
     watching = id;
     pick(id);
     shell.hidden = true;
@@ -261,14 +269,37 @@
   }
   // With sound when the browser allows it; otherwise silent with a button, since phones only start sound from a tap.
   async function play() {
+    const stream = video.srcObject;
+    if (!stream) return;
     video.muted = false;
-    try { await video.play(); $('sound').hidden = true; }
+    try { await video.play(); if (video.srcObject === stream) $('sound').hidden = true; }
     catch {
+      if (video.srcObject !== stream) return;
       video.muted = true;
       $('sound').hidden = false;
       try { await video.play(); } catch {}
     }
   }
+  // A live WebSocket does not mean the first WebRTC picture arrived.
+  // A lost answer can leave both peers "connecting" for tens of seconds.
+  function retryPicture(connection) {
+    if (peer !== connection || !watching || socket?.readyState !== 1) return;
+    if (retriedPicture) {
+      leave('画面未接通，请重新打开实例');
+      return;
+    }
+    retriedPicture = true;
+    closePeer();
+    notice('画面尚未接通，正在重连…');
+    send({type: 'watch', id: watching, view: viewSize()});
+  }
+  function pictureReady() {
+    if (!peer || !video.srcObject || !video.videoWidth || video.readyState < 2 || video.paused) return;
+    clearTimeout(firstFrameTimer);
+    firstFrameTimer = 0;
+    retriedPicture = false;
+  }
+  video.addEventListener('playing', pictureReady);
   // The computer numbers every picture it starts (n). The answer and the candidates carry the same number, so that
   // the computer can tell what belongs to a picture it has replaced in the meantime; without that, an answer that
   // arrives late is taken for the answer to the newer picture and the two sides never connect.
@@ -277,6 +308,11 @@
       closePeer();
       const connection = peer = new RTCPeerConnection(), n = round = data.n;
       connections++;
+      firstFrameTimer = setTimeout(() => {
+        if (peer !== connection) return;
+        pictureReady();
+        if (firstFrameTimer) retryPicture(connection);
+      }, 5000);
       connection.ontrack = event => {
         if (peer !== connection) return;
         if (video.srcObject !== event.streams[0]) { video.srcObject = event.streams[0]; play(); }
@@ -286,7 +322,7 @@
         if (peer !== connection) return;
         if (connection.connectionState === 'connected') notice('');
         // The picture is asked for again; the list stays reachable through the back button.
-        if (connection.connectionState === 'failed' && watching) { notice('画面断开，正在重新接通…'); send({type: 'watch', id: watching, view: viewSize()}); }
+        if (connection.connectionState === 'failed') retryPicture(connection);
       };
       try {
         await connection.setRemoteDescription(data.description);
@@ -343,7 +379,9 @@
   }
 
   // ---- Operating the page ----
-  const input = message => send({type: 'input', ...message});
+  const input = message => {
+    if (peer && video.srcObject) send({type: 'input', n: round, ...message});
+  };
   // Where a point of the screen lies in the picture, as fractions of its width and height; null outside the picture.
   function locate(clientX, clientY) {
     const w = video.videoWidth, h = video.videoHeight;
@@ -356,8 +394,12 @@
   // Movement of the page in screen pixels, gathered and sent at most about sixty times a second.
   function scroll(at, dx, dy) {
     if (!swipe) {
-      swipe = {x: at.x, y: at.y, dx: 0, dy: 0};
-      setTimeout(() => { const s = swipe; swipe = null; if (watching && (s.dx || s.dy)) input({kind: 'scroll', x: s.x, y: s.y, dx: s.dx, dy: s.dy}); }, 16);
+      const s = swipe = {x: at.x, y: at.y, dx: 0, dy: 0};
+      setTimeout(() => {
+        if (swipe !== s) return;
+        swipe = null;
+        if (watching && (s.dx || s.dy)) input({kind: 'scroll', x: s.x, y: s.y, dx: s.dx, dy: s.dy});
+      }, 16);
     }
     swipe.dx += dx / at.width;
     swipe.dy += dy / at.height;
@@ -606,7 +648,7 @@
   $('sound').addEventListener('click', () => play());
   // For checks from the computer side: what the page currently has.
   window.facetLan = {
-    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], opening, going, rtc: RTC, current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
+    state: () => ({connected: !!socket && socket.readyState === 1, watching, instances: instances.length, connections, round, peer: peer ? peer.connectionState : null, muted: video.muted, playing: !video.paused && video.readyState > 2, width: video.videoWidth, height: video.videoHeight, page, view: sentView ? JSON.parse(sentView) : null, layout: LAYOUTS[layout][0], opening, going, rtc: RTC, current, shown, fresh, sites: sites.length, tabs: tabsInfo && tabsInfo.id === current ? tabsInfo.tabs.length : null}),
     target,
     // Where a point of the picture (fractions of its width and height) is on this screen.
     point: (x, y) => { const at = locate(innerWidth / 2, video.getBoundingClientRect().top + video.getBoundingClientRect().height / 2); return at ? {x: at.left + x * at.width, y: at.top + y * at.height, width: at.width, height: at.height} : null; },

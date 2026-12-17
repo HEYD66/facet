@@ -440,23 +440,37 @@ class LanAccess {
     this.viewers.set(viewer.id, viewer);
     const count = () => { try { this.onViewers(this.viewers.size); } catch {} };
     count();
-    const leave = () => { if (viewer.watching) { viewer.watching = null; try { this.cast?.stop(viewer.id); } catch {} } };
+    // Two visits to the same instance are different requests. A pending tab
+    // change or a late failure from the first visit must not affect the next.
+    let visit = 0;
+    const leave = () => {
+      visit++;
+      if (viewer.watching) { viewer.watching = null; try { this.cast?.stop(viewer.id); } catch {} }
+    };
     ws.on('close', () => { viewer.closed = true; leave(); this.viewers.delete(viewer.id); count(); });
     ws.on('error', () => {});
     ws.on('message', async raw => {
       let message;
       try { message = JSON.parse(String(raw)); } catch { return; }
       if (!message || typeof message !== 'object') return;
+      let requested = visit;
       try {
         if (message.type === 'watch' && typeof message.id === 'string') {
           if (!this.cast) throw Error('画面转发还没有准备好');
           leave();
+          requested = visit;
           viewer.watching = message.id;
           viewer.instance = message.id;
           viewer.view = cleanView(message.view);
           viewer.page = '';
-          if (viewer.pending) await Promise.race([viewer.pending, new Promise(resolve => setTimeout(resolve, PENDING_WAIT_MS))]);
+          if (viewer.pending) {
+            let timer;
+            try { await Promise.race([viewer.pending, new Promise(resolve => { timer = setTimeout(resolve, PENDING_WAIT_MS); })]); }
+            finally { clearTimeout(timer); }
+            if (viewer.closed || visit !== requested) return;
+          }
           await this.cast.start(viewer, message.id);
+          if (viewer.closed || visit !== requested) return;
           this.pushPage(viewer);
         } else if (message.type === 'signal' && viewer.watching && message.data && typeof message.data === 'object') {
           this.cast?.signal(viewer.id, rewriteCandidate(message.data, viewer.remoteAddress));
@@ -483,6 +497,7 @@ class LanAccess {
           if (viewer.pending === work) viewer.pending = null;
         }
       } catch (error) {
+        if (viewer.closed || visit !== requested) return;
         viewer.watching = null;
         viewer.push({type: 'stopped', reason: String(error?.message || '无法打开这个实例').slice(0, 200)});
       }

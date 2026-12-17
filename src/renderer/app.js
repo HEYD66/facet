@@ -26,28 +26,66 @@ async function request(action,payload={}){if(!bridge)throw Error('这是浏览�
 async function call(action,payload={}){try{return await request(action,payload);}catch(e){toast(e.message);return undefined;}}
 function setHTML(el,html){if(!el||el._lastHTML===html)return false;el.innerHTML=html;el._lastHTML=html;return true;}
 function nav(name,label,target){return `<button class="nav ${view===target?'active':''}" title="${label}" aria-label="${label}" data-view="${target}" ${!current()&&!globalViews.includes(target)?'disabled':''}>${icon(name)}<span class="nav-label">${label}</span></button>`;}
+// Keep the instance buttons mounted across selection and background state updates.
+let stripRows=[];
+function renderInstanceStrip(selectedTabId){
+ const tabs=$('#tabs'),rows=runningTabs();
+ const changed=selectedTabId!==renderedTabId;
+ renderedTabId=selectedTabId;
+ if(!rows.length){
+  stripRows=[];
+  if(setHTML(tabs,'<span class="actions-note">暂无运行中的实例；从实例管理启动，或点 + 新建</span>'))updateTabScroller();
+  return;
+ }
+ tabs._lastHTML=null;
+ const rebuild=rows.length!==stripRows.length||rows.some((x,i)=>x.id!==stripRows[i].id);
+ const left=rebuild?tabs.scrollLeft:0;
+ const html=[];
+ let resized=rebuild;
+ for(let index=0;index<rows.length;index++){
+  const i=rows[index],old=stripRows[index],selected=i.id===selectedTabId;
+  const network=networkText(i),volume=volOf(i);
+  if(!rebuild&&old.name===i.name&&old.network===network&&old.alert===i.proxyAlert&&
+     old.volume===volume&&old.muted===i.muted&&old.all===state.audioMuted){
+   if(old.selected!==selected){
+    const tab=tabs.children[index];
+    tab.classList.toggle('active',selected);
+    tab.querySelector('.tab-select').setAttribute('aria-selected',String(selected));
+    old.selected=selected;
+   }
+   continue;
+  }
+  stripRows[index]={id:i.id,name:i.name,network,alert:i.proxyAlert,volume,muted:i.muted,all:state.audioMuted,selected};
+  const row=`<div class="tab ${selected?'active':''}" draggable="true" data-tab-id="${esc(i.id)}"><button class="tab-select" role="tab" aria-selected="${selected}" data-tab="${i.id}" title="${esc(i.name)} · ${esc(network)} · 拖动可调整顺序"><i class="dot ${i.status}"></i><span class="tab-name">${esc(i.name)}</span>${i.proxyAlert&&i.status==='running'?`<b class="tab-alert" title="${esc('代理可能已断开：'+i.proxyAlert)}" aria-label="代理可能已断开">!</b>`:''}</button>${volButton(i,'tab-vol')}<button class="icon-btn tab-close" data-close="${i.id}" title="停止并关闭 ${esc(i.name)}" aria-label="停止并关闭 ${esc(i.name)}">×</button></div>`;
+  if(rebuild)html.push(row);
+  else {tabs.children[index].outerHTML=row;resized=true;}
+ }
+ if(rebuild){stripRows.length=rows.length;tabs.innerHTML=html.join('');tabs.scrollLeft=left;}
+ if(changed&&selectedTabId)requestAnimationFrame(()=>{if(renderedTabId===selectedTabId)revealTab(selectedTabId);});
+ else if(resized||changed)updateTabScroller();
+}
 function render(force=false){
  if(view!=='overview'&&instanceGroupingDrag)clearInstanceGroupingDrag();
  if(view==='runtime-output'){view='global-logs';globalLogTab='debug';}
  syncRuntimeOutputRefresh();
  refreshIPBookmarks();refreshQuickLinksManager();
  if(privacyMenuFor&&(view!=='browser'||activeId!==privacyMenuFor))closePrivacySitesMenu();
- document.documentElement.dataset.page=view;scheduleUiSave();if(view!=='grid'&&typeof gridLeave==='function')gridLeave();
- const x=current(),global=globalViews.includes(view),focus=document.activeElement,typing=focus?.id==='addressField'?{value:focus.value,start:focus.selectionStart,end:focus.selectionEnd,tabId:focus.dataset.tabId}:null,findTyping=focus?.id==='pageFindInput'?{start:focus.selectionStart,end:focus.selectionEnd}:null,refocus=captureShellFocus();
+ if(document.documentElement.dataset.page!==view)document.documentElement.dataset.page=view;scheduleUiSave();if(view!=='grid'&&typeof gridLeave==='function')gridLeave();
+ const x=current(),global=globalViews.includes(view),focus=document.activeElement,typing=focus?.id==='addressField'&&focus.closest('.browser-shell')?.dataset.browserInstance===x?.id?{value:focus.value,start:focus.selectionStart,end:focus.selectionEnd,tabId:focus.dataset.tabId}:null,findTyping=focus?.id==='pageFindInput'?{start:focus.selectionStart,end:focus.selectionEnd}:null,refocus=captureShellFocus();
  if(contentKey&&contentKey!==view+':'+activeId)rememberScroll(contentKey);
  setHTML($('#headerSummary'),`<i class="dot running"></i><b>${state.instances.filter(i=>i.status==='running').length}</b> 运行 · ${state.instances.length} 实例`);
  setHTML($('#newTab'),icon('plus'));setHTML($('#allTabs'),icon('grid'));
- const tabsEl=$('#tabs'),tabScrollLeft=tabsEl.scrollLeft,selectedTabId=global?null:activeId,tabChanged=selectedTabId!==renderedTabId;renderedTabId=selectedTabId;
- const tabsHTML=runningTabs().map(i=>`<div class="tab ${i.id===activeId&&!global?'active':''}" draggable="true" data-tab-id="${esc(i.id)}"><button class="tab-select" role="tab" aria-selected="${i.id===activeId&&!global}" data-tab="${i.id}" title="${esc(i.name)} · ${esc(networkText(i))} · 拖动可调整顺序"><i class="dot ${i.status}"></i><span class="tab-name">${esc(i.name)}</span>${i.proxyAlert&&i.status==='running'?`<b class="tab-alert" title="${esc('代理可能已断开：'+i.proxyAlert)}" aria-label="代理可能已断开">!</b>`:''}</button>${volButton(i,'tab-vol')}<button class="icon-btn tab-close" data-close="${i.id}" title="停止并关闭 ${esc(i.name)}" aria-label="停止并关闭 ${esc(i.name)}">×</button></div>`).join('')||'<span class="actions-note">暂无运行中的实例；从实例管理启动，或点 + 新建</span>';
- if(setHTML(tabsEl,tabsHTML)){tabsEl.scrollLeft=tabScrollLeft;updateTabScroller();}
- if(tabChanged&&selectedTabId)requestAnimationFrame(()=>revealTab(selectedTabId));else updateTabScroller();
+ renderInstanceStrip(global?null:activeId);
  const running=x?.status==='running',toggleLabel=running?'停止当前实例':'启动当前实例';
  const instanceBlock=`<div class="instance-card"><div class="instance-card-head"><h2 title="${esc(x?.name||'暂无实例')}">${esc(x?.name||'暂无实例')}</h2>${x?`<button class="icon-btn instance-rename" data-action="rename" title="重命名实例" aria-label="重命名实例">${icon('edit')}</button>`:''}</div><div class="instance-meta">${x?`${status(x)}<span class="instance-net" title="${esc(networkText(x))}">${esc(networkText(x))}</span>`:`<span>${state.instances.length} 个实例 · 新建后即可使用</span>`}</div></div><div class="actions-grid"><button class="btn ${running?'danger':'primary'} wide instance-toggle" title="${toggleLabel}（只影响当前实例；代理故障不会自动转为直连）" aria-label="${toggleLabel}" data-action="toggle" ${!x||x.status==='starting'?'disabled':''}>${icon(running?'stop':'play')}<span class="nav-label">${toggleLabel}</span></button></div><div class="side-label">当前实例</div><nav class="side-nav" aria-label="当前实例">${nav('browser','浏览页面','browser')}${nav('shield','环境配置','environment')}${nav('log','运行日志','logs')}<button class="nav" data-transfer="notes" data-id="${esc(x?.id||'')}" ${!x?'disabled':''}>${icon('edit')}<span class="nav-label">实例备忘录${x?.notes?' · 已记录':''}</span></button></nav>`;
  setHTML($('#sidebar'),`${instanceBlock}<div class="side-spacer"></div><div class="side-label">全局管理</div><nav class="side-nav" aria-label="全局管理">${nav('grid','实例管理','overview')}${nav('monitor','宫格总览','grid')}${nav('globe','代理管理','proxies')}${nav('box','扩展中心','extensions')}${nav('log','系统日志','global-logs')}${nav('settings','应用设置','settings')}${nav('info','应用信息','global')}</nav>`);
  const titles={extensions:'扩展中心',browser:'浏览页面',environment:'环境配置',logs:'运行日志',overview:'实例管理',grid:'宫格总览',global:'应用信息',settings:'应用设置',proxies:'代理管理',favorites:'节点收藏','global-logs':'系统日志','runtime-output':'运行输出'};
  const headActions={overview:`<button class="btn" data-transfer="import">${icon('download')}导入实例</button><button class="btn soft" data-action="new-batch">${icon('plus')}批量创建</button><button class="btn primary" data-action="new">${icon('plus')}新建实例</button>`,environment:`<button class="btn subtle" data-action="rename" title="修改当前实例名称">${icon('edit')}重命名实例</button>`,proxies:`<button class="btn" data-bookmark="open" title="节点收藏与 IP 收藏">${icon('star')}收藏夹<span class="count" data-favorite-total>${(state.favorites?.ips.length||0)+(state.favorites?.nodes.length||0)}</span></button>`};
  const head=$('#workspaceHead');head.hidden=view==='browser';setHTML(head,view==='browser'?'':`<div class="workspace-title"><h1>${titles[view]}<span class="tag">${global?'全局':'仅当前实例'}</span></h1>${!global&&x?`<span class="head-instance" title="${esc(x.name)}">${esc(x.name)}</span>`:''}</div><div class="toolbar">${!global&&x?status(x):''}${headActions[view]||''}</div>`);
- $('#footerCore').textContent='内置 Mihomo · '+(state.coreInstalled?'已就绪':'未安装');$('#footerVersion').textContent='千面 FACET'+(state.versions?.app?' · '+state.versions.app:'');refocus();
+ const coreText='内置 Mihomo · '+(state.coreInstalled?'已就绪':'未安装'),versionText='千面 FACET'+(state.versions?.app?' · '+state.versions.app:'');
+ if($('#footerCore').textContent!==coreText)$('#footerCore').textContent=coreText;
+ if($('#footerVersion').textContent!==versionText)$('#footerVersion').textContent=versionText;
+ refocus();
  $('#content').classList.toggle('extension-management',view==='extensions');$('#content').classList.toggle('proxy-management',view==='proxies');$('#content').classList.toggle('workspace-tools',['favorites','global-logs','runtime-output'].includes(view));$('#content').classList.toggle('grid-view',view==='grid');
  const key=view+':'+activeId;
  if(['environment','proxies','favorites','global-logs','runtime-output','settings'].includes(view)&&contentKey===key&&!force){if(view==='proxies')renderDiagnostics();if(view==='favorites')favoriteNodeRows();if(view==='global-logs'){if(globalLogTab==='debug')runtimeOutputRows();else globalLogRows();}if(view==='runtime-output')runtimeOutputRows();if(view==='environment'){updateEnvironmentBar();renderInstanceNodeActions();}if(view==='settings')lanAccessRefresh();layout();return;}
@@ -70,13 +108,28 @@ function browserPage(x){if(!x){$('#content').innerHTML='<div class="page-empty">
  const alertHTML=x.error?`<div class="browser-alert" role="alert">${icon('info')}<span>${esc(x.error)}</span>${relatedLogButton(x.id)}</div>`:'';
  const stripHTML=`<span>${icon('globe')}${esc(networkText(x))}</span><span title="${esc(ipTitle)}">${icon('globe')}${esc(nodeIPText(x))}</span><span>${icon('fingerprint')}${esc(envText(x))}</span><span class="viewport-status">${icon('monitor')}${x.environment.width?'固定视口 '+x.environment.width+'×'+x.environment.height+' · 原尺寸显示':x.environment.fingerprint?.enabled&&x.environment.fingerprint.hardware?'视口随窗口自适应 · 不超过模拟屏幕 '+x.environment.fingerprint.screenWidth+'×'+x.environment.fingerprint.screenHeight:'视口随窗口自适应'}</span><span class="end">${x.proxyPort?'回环端口 '+x.proxyPort:'独立持久会话'}</span>`;
  let shell=$('#content>.browser-shell');
- if(!shell||shell.dataset.browserInstance!==x.id){
+ if(!shell){
   $('#content').innerHTML=`<div class="browser-shell" data-browser-instance="${esc(x.id)}">${tabsHTML}<form class="address-row" id="addressForm"><button type="button" class="icon-btn" data-action="back" aria-label="后退" title="后退" ${!x.canBack?'disabled':''}>${icon('back')}</button><button type="button" class="icon-btn" data-action="forward" aria-label="前进" title="前进" ${!x.canForward?'disabled':''}>${icon('chevron')}</button><button type="button" class="icon-btn" data-action="reload" aria-label="刷新" title="刷新" ${!run?'disabled':''}>${icon('refresh')}</button><div class="address-input">${icon(run?'lock':'globe')}<input id="addressField" data-tab-id="${esc(x.activeTabId||'')}" aria-label="当前网页标签的网址" value="${esc(x.currentURL||x.url)}" ${!run?'disabled':''}><button class="btn tiny ghost address-go" type="submit" ${!run?'disabled':''}>前往</button></div>${extHTML}${quickLinksHTML(x)}<button type="button" class="btn tiny soft devtools-button" data-action="toggle-devtools" title="打开或关闭当前实例的开发者工具（F12）" aria-label="开发者工具（F12）" ${!run?'disabled':''}>F12</button></form>${findHTML}<div id="browserHost" class="browser-page">${hostHTML}</div>${alertHTML}<div class="instance-strip">${stripHTML}</div></div>`;
   shell=$('#content>.browser-shell');
   Object.assign(shell,{_run:run,_tabsHTML:tabsHTML,_extHTML:extHTML,_hostHTML:hostHTML,_alertHTML:alertHTML,_stripHTML:stripHTML});
  }else{
-  // 同实例就地更新，保留 #addressField / .address-input 与 #pageFindInput DOM，避免每次状态推送导致地址栏失焦重绘闪烁。
-  if(shell._tabsHTML!==tabsHTML){const scroll=shell.querySelector('.browser-tabs')?.scrollLeft||0;const old=shell.querySelector('.browser-tabs-bar');if(old){old.insertAdjacentHTML('beforebegin',tabsHTML);old.remove();}if(shell.querySelector('.browser-tabs'))shell.querySelector('.browser-tabs').scrollLeft=scroll;shell._tabsHTML=tabsHTML;}
+  // Keep the common shell and native host. An instance switch must not keep
+  // the previous account's address edits, undo history, search or snapshot.
+  const switched=shell.dataset.browserInstance!==x.id;
+  if(switched){
+   shell.dataset.browserInstance=x.id;
+   renderedBrowserTab=null;
+   pageSnapshot=null;
+   shell.querySelector('.page-snapshot')?.remove();
+   shell.querySelector('#pageFind')?.remove();
+   const old=shell.querySelector('#addressField');
+   if(old){
+    const field=old.cloneNode(false);
+    field.value=field.defaultValue=x.currentURL||x.url||'';
+    old.replaceWith(field);
+   }
+  }
+  if(switched||shell._tabsHTML!==tabsHTML){const scroll=switched?0:shell.querySelector('.browser-tabs')?.scrollLeft||0;const old=shell.querySelector('.browser-tabs-bar');if(old){old.insertAdjacentHTML('beforebegin',tabsHTML);old.remove();}if(scroll)shell.querySelector('.browser-tabs').scrollLeft=scroll;shell._tabsHTML=tabsHTML;}
   const form=shell.querySelector('#addressForm');
   if(form){
    const setDisabled=(sel,val)=>{const el=form.querySelector(sel);if(el)el.disabled=val;};
@@ -198,9 +251,21 @@ async function confirm(){if(!modal||modal.newEnvironmentBusy)return;const data={
  modalBackdrop.addEventListener('click',e=>{const dismiss=backdropPress&&e.target===modalBackdrop;backdropPress=false;if(dismiss)closeModal();});window.addEventListener('resize',()=>{if(view==='grid')gridSendLayout(true);else layout();updateTabScroller();});$('#tabs')?.addEventListener('scroll',updateTabScroller,{passive:true});$('#content').addEventListener('scroll',e=>{if(view==='grid'){gridOnScroll(e.currentTarget);return;}layout();},{passive:true});
  // Row "⋯" menus (overview, proxy nodes): fixed-position popovers so scroll containers never clip them.
  function positionRowMenu(d){const m=d.querySelector(':scope>.menu'),t=d.querySelector(':scope>summary');if(!m||!t)return;const r=t.getBoundingClientRect(),w=m.offsetWidth,h=m.offsetHeight;m.style.left=Math.max(8,Math.min(r.right-w,innerWidth-w-8))+'px';m.style.top=(r.bottom+4+h>innerHeight-8?Math.max(8,r.top-h-4):r.bottom+4)+'px';}
- document.addEventListener('toggle',e=>{const d=e.target;if(!d.matches?.('details.row-menu')||!d.open)return;document.querySelectorAll('details.row-menu[open]').forEach(o=>{if(o!==d)o.open=false;});positionRowMenu(d);},true);
+ let openRowMenu=null;
+ document.addEventListener('toggle',e=>{
+  const d=e.target;if(!d.matches?.('details.row-menu'))return;
+  if(!d.open){if(openRowMenu===d)openRowMenu=null;return;}
+  document.querySelectorAll('details.row-menu[open]').forEach(o=>{if(o!==d)o.open=false;});
+  openRowMenu=d;positionRowMenu(d);
+ },true);
  document.addEventListener('click',e=>{document.querySelectorAll('details.row-menu[open]').forEach(d=>{if(!d.contains(e.target)||e.target.closest('.menu button'))d.open=false;});},true);
- document.addEventListener('scroll',()=>document.querySelectorAll('details.row-menu[open]').forEach(positionRowMenu),true);window.addEventListener('resize',()=>document.querySelectorAll('details.row-menu[open]').forEach(positionRowMenu));
+ function repositionOpenRowMenu(){
+  if(!openRowMenu)return;
+  if(!openRowMenu.isConnected||!openRowMenu.open){openRowMenu=null;return;}
+  positionRowMenu(openRowMenu);
+ }
+ document.addEventListener('scroll',repositionOpenRowMenu,{capture:true,passive:true});
+ window.addEventListener('resize',repositionOpenRowMenu);
  document.addEventListener('keydown',e=>{if(e.key!=='Escape'||modal)return;const d=document.querySelector('details.row-menu[open]');if(d){d.open=false;d.querySelector('summary')?.focus();}});
 let statePaint = 0;
 function queueStatePaint(immediate){
@@ -214,8 +279,13 @@ function queueStatePaint(immediate){
  statePaint=requestAnimationFrame(()=>{statePaint=0;render();});
 }
  async function initialize(){if(bridge){bridge.onState(next=>{
+ if(next.tabTitles){patchBrowserTitles(next.tabTitles);return;}
+ if(('instances' in next||'audioMuted' in next)&&volId)setTimeout(volRefresh,0);
  // Keyboard focus messages immediately follow a tab switch. Update the
  // address field before they arrive so typing cannot land on the old tab.
  const previousTab=current()?.activeTabId;
- state={...state,...next};if('freeNodes' in next&&Object.keys(next).length===1)return;if(modal?.type==='new'&&!modal.busy)refreshNewNodeOptions();pruneInstanceSelection();updateCreationProgress();updateDeletionProgress();if(activeId&&!state.instances.some(x=>x.id===activeId))activeId=state.instances[0]?.id||null;queueStatePaint(previousTab!==current()?.activeTabId);},'delta');bridge.onExternalFocus(({id}={})=>{if(typeof id==='string'&&state.instances.some(x=>x.id===id))route('browser',id);});state=await request('snapshot');activeId=state.instances[0]?.id||null;state.instances.forEach(x=>localOpen.add(x.id));restoreUiState();await request('activate',{id:globalViews.includes(view)?null:activeId});render(true);}else{state={coreInstalled:false,instances:[{id:'preview',name:'主工作区 · 界面预览',url:'https://ipip.la/disguise.html',status:'stopped',network:{mode:'direct',nodeName:''},environment:{language:'zh-CN',timezone:'Asia/Tokyo'},nodes:[],logs:[]}]};activeId='preview';localOpen.add(activeId);const notice=document.createElement('div');notice.className='notice';notice.innerHTML='<b>浏览器预览</b><span>真实浏览与代理请在新项目中运行 npm start；此预览不会启动实例。</span>';$('.app').prepend(notice);restoreUiState();render(true);}}
+ state={...state,...next};
+ // Selection is already painted by route() when activate resolves.
+ if(('freeNodes' in next||'activeId' in next)&&Object.keys(next).length===1)return;
+ if(modal?.type==='new'&&!modal.busy)refreshNewNodeOptions();pruneInstanceSelection();updateCreationProgress();updateDeletionProgress();if(activeId&&!state.instances.some(x=>x.id===activeId))activeId=state.instances[0]?.id||null;queueStatePaint(previousTab!==current()?.activeTabId);},'patches');bridge.onExternalFocus(({id}={})=>{if(typeof id==='string'&&state.instances.some(x=>x.id===id))route('browser',id);});state=await request('snapshot');activeId=state.instances[0]?.id||null;state.instances.forEach(x=>localOpen.add(x.id));restoreUiState();await request('activate',{id:globalViews.includes(view)?null:activeId});render(true);}else{state={coreInstalled:false,instances:[{id:'preview',name:'主工作区 · 界面预览',url:'https://ipip.la/disguise.html',status:'stopped',network:{mode:'direct',nodeName:''},environment:{language:'zh-CN',timezone:'Asia/Tokyo'},nodes:[],logs:[]}]};activeId='preview';localOpen.add(activeId);const notice=document.createElement('div');notice.className='notice';notice.innerHTML='<b>浏览器预览</b><span>真实浏览与代理请在新项目中运行 npm start；此预览不会启动实例。</span>';$('.app').prepend(notice);restoreUiState();render(true);}}
  initialize().catch(e=>toast(e.message));

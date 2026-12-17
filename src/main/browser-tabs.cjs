@@ -29,7 +29,7 @@ function snapshot(x,r){
  const items=r?.tabs?[...r.tabs.values()]:x.browserTabs?.items||[];
  return {activeTabId:r?.activeTabId||x.browserTabs?.activeId||null,tabs:items.map(tab=>({id:tab.id,url:tab.url,title:tab.title||(tab.url==='about:blank'?'新标签页':''),active:tab.id===(r?.activeTabId||x.browserTabs?.activeId),loaded:!!tab.view&&!tab.view.webContents.isDestroyed(),loading:!!tab.view&&!tab.view.webContents.isDestroyed()&&tab.view.webContents.isLoading(),error:tab.error||''}))};
 }
-async function loadPage(c,id,r,tab){
+async function loadPage(c,id,r,tab,willShow=true){
  if(tab.view&&!tab.view.webContents.isDestroyed())return tab;
  // Running browser tabs keep timers/rendering alive when another instance or window is selected.
  const x=c.store.get(id),view=new WebContentsView({webPreferences:{session:r.session,sandbox:true,nodeIntegration:false,nodeIntegrationInSubFrames:true,contextIsolation:true,webSecurity:true,backgroundThrottling:false}}),wc=view.webContents;
@@ -38,7 +38,7 @@ async function loadPage(c,id,r,tab){
  // these, clearing the minimized-window override restores a 0x0 native viewport.
  const [windowWidth,windowHeight]=c.window.getContentSize(),initialBounds=c.bounds||c.lastPageSize||{width:windowWidth,height:windowHeight};
  // Same 1:1 size the tab will be presented at, so a background tab never lays out larger than its screen.
- const initial=require('./viewport.cjs').presentedBounds(r.environment,{width:initialBounds.width,height:initialBounds.height},r.remoteViewport);
+ const initial=require('./viewport.cjs').presentedBounds(r.environment,{width:initialBounds.width,height:initialBounds.height},willShow?r.remoteViewport:null);
  view.setBounds({x:0,y:0,width:initial.width,height:initial.height});
  const alive=()=>!wc.isDestroyed()&&c.runtimes.get(id)===r&&r.tabs?.get(tab.id)===tab;
  // Each committed document can replace its native rendering widget. Reapply
@@ -71,7 +71,16 @@ async function loadPage(c,id,r,tab){
  });
  wc.on('did-create-window',(win,details)=>c.adoptPopup(id,r,x,win,details));
  const guard=(event,url)=>{try{allowedTabURL(tab,url);}catch{event.preventDefault();}};wc.on('will-navigate',guard);wc.on('will-redirect',guard);
- wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',(_e,_url,main)=>{if(main===false||!alive())return;changed();restoreAddressFocus();schedulePersist(c,id,r);});wc.on('page-title-updated',changed);wc.on('did-stop-loading',changed);
+ wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',(_e,_url,main)=>{if(main===false||!alive())return;changed();restoreAddressFocus();schedulePersist(c,id,r);});wc.on('did-stop-loading',changed);
+ wc.on('page-title-updated',()=>{
+  if(!alive())return;
+  if(r.status!=='running'||wc.isLoading()||wc.getURL()!==tab.url)return changed();
+  const title=wc.getTitle()||tab.fallbackTitle||'';
+  if(tab.title===title)return;
+  tab.title=title;
+  if(current(r,tab))r.title=title;
+  c.emitSoon(id);
+ });
  wc.on('did-start-navigation',(_event,_url,inPlace,main)=>{if(main&&!inPlace)tab.loadFailed=false;});
  wc.on('did-start-loading',()=>{if(!alive())return;tab.pageState='加载中';sync(r,tab);c.emitSoon();});
  wc.on('did-finish-load',()=>{if(!alive())return;tab.pageState='已完成加载（不代表所有资源可用）';tab.lastLoadedAt=new Date().toISOString();tab.error='';if(!tab.loadFailed&&/^https?:/i.test(wc.getURL()))c.clearProxyAlert(id,r);sync(r,tab);c.emitSoon();});
@@ -84,30 +93,48 @@ async function loadPage(c,id,r,tab){
  wc.on('facet-environment-error',error=>c.log(id,error.message,'WARN'));
  try{
   await wc.loadFile(path.join(__dirname,'../renderer/seed.html'));
-  const native=await wc.executeJavaScript(`(async()=>({platform:navigator.platform,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','model','platformVersion','fullVersionList','wow64']):null}))()`);tab.native=native;
+  const {emptyViewport,...native}=await wc.executeJavaScript(`(async()=>({emptyViewport:innerWidth<1||innerHeight<1,platform:navigator.platform,metadata:navigator.userAgentData?await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','model','platformVersion','fullVersionList','wow64']):null}))()`);tab.native=native;
   wc.debugger.attach('1.3');await require('./environment.cjs').applyEnvironment(wc,r.environment,native,{width:initial.width,height:initial.height});
   // Clicks and wheel over cross-site iframes while this tab is a scaled grid tile.
   require('./tile-input.cjs').attach(c,r,wc);
-  // Windows can report a zero native viewport for a widget first created while
-  // minimized. Temporarily size adaptive tabs using the last browser layout.
-  // Fixed/hardware viewports already have their own environment metrics.
+  // A WebContentsView first loaded while hidden can report a 0x0 document
+  // despite nonzero native bounds, even in a foreground window. Supply the
+  // normal size before the first navigation, leaving explicit metrics alone.
   const env=r.environment;
-  if(c.window.isMinimized()&&!env.width&&!env.scale&&!(env.fingerprint?.enabled&&env.fingerprint.hardware)){
-   const [width,height]=c.window.getContentSize(),size=c.bounds||c.lastPageSize||{width,height};
-   await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:Math.max(1,size.width),height:Math.max(1,size.height),deviceScaleFactor:0,mobile:false,dontSetVisibleSize:true});
+  if((emptyViewport||c.window.isMinimized())&&!env.width&&!env.scale&&!(env.fingerprint?.enabled&&env.fingerprint.hardware)){
+   await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride',require('./viewport.cjs').deviceMetrics(env,initial));
    tab.backgroundViewport=true;
   }
   if(!alive()||c.disposing||!['starting','running'].includes(r.status)||r.core&&!r.core.child)throw Error('实例已停止或代理内核退出');
-  try{await require('./background-rendering.cjs').keepDrawing(wc);}
-  catch{if(alive())c.log(id,'无法启用后台持续绘制，网页仍会正常加载','WARN');}
+  const drawing=await require('./background-rendering.cjs').prepareDrawing(wc,emptyViewport,initial);
+  if(drawing===false&&alive())c.log(id,'无法启用后台持续绘制，网页仍会正常加载','WARN');
   if(!alive()||c.disposing)throw Error('实例已停止');
   r.extensionHost?.bindPage(wc);return tab;
  }catch(error){r.extensionHost?.unbindPage(wc);try{c.window.contentView.removeChildView(view);}catch{}if(!wc.isDestroyed())wc.close({waitForBeforeUnload:false});tab.view=null;throw error;}
 }
 function show(c,id,r,tab,{focus='page'}={}){
- const old=r.view,changed=r.activeTabId!==tab.id;if(old!==tab.view){c.releaseCapture(r);c.removeDevToolsView(r,true);if(old){require('./background-rendering.cjs').setPageVisible(old,false);if(r.gridParent){r.gridParent.removeChildView(old);c.window.contentView.addChildView(old);r.gridParent=null;}}r.viewportKey=null;r.gridApplied=null;r.gridBounds=null;}
+ const old=r.view,changed=r.activeTabId!==tab.id;
+ if(old!==tab.view){
+  c.releaseCapture(r);
+  c.removeDevToolsView(r,true);
+  if(old){
+   require('./background-rendering.cjs').setPageVisible(old,false);
+   if(r.gridParent&&r.gridParent!==c.window.contentView)c.window.contentView.addChildView(old);
+   r.gridParent=null;
+   // The phone follows the newly selected tab. Restore the old one while
+   // its own viewport queue still belongs to it, without showing it again.
+   if(r.remoteViewport&&!c.grid&&!old.webContents.isDestroyed())c.fitOffscreenViewport(r,null);
+  }
+  require('./tab-viewport.cjs').select(r,tab.view);
+  r.gridApplied=null;r.gridBounds=null;
+  r.gridThumbAt=0;r.gridPrimeAt=0;r.gridPrimed=null;
+ }
  r.activeTabId=tab.id;r.view=tab.view;sync(r,tab);if(changed)require('./page-tools.cjs').changed(c,id,r);
- if(old&&old!==tab.view)require('./tile-input.cjs').changed(r,old.webContents);
+ if(old&&old!==tab.view){
+  const input=require('./tile-input.cjs');
+  input.changed(r,old.webContents);
+  input.changed(r,tab.view.webContents);
+ }
  if(r.extensionHost?.compat?.tabs){const compat=r.extensionHost.compat;compat.tabs.focusedId=tab.view.webContents.id;if(changed)compat.broadcast('tabs.onActivated',[{tabId:tab.view.webContents.id,windowId:compat.tabs.primaryWindowId}]);}
  if(focus!=='address')tab.keepAddressFocus=false;
  if(c.grid)c.applyGrid();else if(c.activeId===id&&c.bounds){c.setDevToolsLayout(r,c.bounds);require('./background-rendering.cjs').setPageVisible(tab.view,r.status==='running');if(r.status==='running'){if(focus==='address'){if(!c.window.isDestroyed())c.window.webContents.focus();}else if(focus==='page')tab.view.webContents.focus();}}
@@ -140,7 +167,7 @@ function runtime(c,id){if(c.disposing)throw Error('应用正在退出');if(c.pro
 async function create(c,id,{url=require('./browser-tabs-state.cjs').NEW_TAB_URL,active=true,focusAddress:keepAddress=false}={}){
  const r=runtime(c,id);if(r.tabs.size>=MAX_TABS)throw Error('每个实例最多打开 32 个网页标签');
  const tab={id:crypto.randomUUID(),url:tabURL(url),title:'',pageState:'准备加载',error:'',view:null,keepAddressFocus:keepAddress===true};r.tabs.set(tab.id,tab);
- try{await loadPage(c,id,r,tab);if(active)show(c,id,r,tab,{focus:keepAddress?'address':'page'});else persist(c,id,r);navigatePage(c,id,r,tab);c.emit();return {tabId:tab.id,webContentsId:tab.view.webContents.id};}
+ try{await loadPage(c,id,r,tab,active);if(active)show(c,id,r,tab,{focus:keepAddress?'address':'page'});else persist(c,id,r);navigatePage(c,id,r,tab);c.emit();return {tabId:tab.id,webContentsId:tab.view.webContents.id};}
  catch(error){r.tabs.delete(tab.id);throw error;}
 }
 async function openExtensionTab(c,id,{url,extensionId,title=''}={}){

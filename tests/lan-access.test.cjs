@@ -395,6 +395,44 @@ test('手机首页：常用站点存在电脑上并发给每部手机；选实�
   other.socket.close();
 });
 
+test('手机在标签页准备期间离开或再次观看，不重放之前的取画面请求', async t => {
+  const {access, cast, calls} = setup(t);
+  await access.save({enabled: true});
+  const phone = await open(access.settings.port, access.settings.key);
+  t.after(() => phone.socket.close());
+  await phone.next('hello');
+  const viewer = [...access.viewers.values()][0];
+  // Delay the tab switch until the channel has processed both requests.
+  let release;
+  viewer.pending = new Promise(resolve => { release = resolve; });
+  phone.send({type: 'watch', id: 'a'});
+  phone.send({type: 'leave'});
+  phone.send({type: 'watch', id: 'a'});
+  phone.send({type: 'input', kind: 'tap'});
+  for (let i=0;i<100&&!calls.some(row=>row[0]==='input');i++) await sleep(10);
+  assert.equal(calls.at(-1)?.[0], 'input');
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(row=>row[0]==='start').length, 1);
+  assert.equal(cast.viewers.size, 1);
+  viewer.pending = null;
+  let fail;
+  const start = cast.start;
+  cast.start = async function () {
+    cast.start = start;
+    return new Promise((_, reject) => { fail=reject; });
+  };
+  phone.send({type: 'watch', id: 'a'});
+  for (let i=0;i<100&&!fail;i++) await sleep(10);
+  assert(fail, 'the earlier picture is being prepared');
+  phone.send({type: 'watch', id: 'a'});
+  for (let i=0;i<100&&(!fail||!cast.viewers.size);i++) await sleep(10);
+  assert(fail && cast.viewers.size);
+  fail(Error('旧画面已关闭'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(viewer.watching, 'a', 'a late failure cannot close a newer picture of the same instance');
+});
+
 test('地址和常用站点的检查', () => {
   assert.equal(webURL('youtube.com'), 'https://youtube.com/');
   assert.equal(webURL(' http://a.example/x?y=1 '), 'http://a.example/x?y=1');

@@ -19,6 +19,33 @@ function fakePage({size = [1000, 500], answer = () => ({}), attached = true} = {
 }
 const mouse = page => page.sent.filter(([method]) => method === 'Input.dispatchMouseEvent').map(([, p]) => [p.type, p.x, p.y, p.deltaX, p.deltaY].filter(value => value !== undefined));
 
+test('缩小的实时宫格按画面定位，滑动距离按网页排版换算', async () => {
+  const input = new LanInput(), page = fakePage(), tile = {width: 400, height: 200};
+  assert(input.apply(page, {kind: 'tap', x: .95, y: .9}, undefined, tile));
+  assert(input.apply(page, {kind: 'scroll', x: .4, y: .6, dx: -.1, dy: .25}, undefined, tile));
+  await input.chains.get(page).tail;
+  assert.deepEqual(mouse(page), [
+    ['mouseMoved', 380, 180], ['mousePressed', 380, 180], ['mouseReleased', 380, 180],
+    ['mouseWheel', 160, 120, -100, 125]
+  ]);
+});
+
+test('转屏或断开后首次点击读取新尺寸，之前的慢查询不能覆盖新结果', async () => {
+  const input = new LanInput(), page = fakePage();
+  let release;
+  page.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { release=resolve; });
+  const old = input.viewport(page);
+  input.invalidateSize(page);
+  page.executeJavaScriptInIsolatedWorld = async () => [800,360];
+  assert.equal((await input.viewport(page)).width,800);
+  release([360,800]);
+  await old;
+  assert.equal((await input.viewport(page)).width,800);
+  input.release(page);
+  page.executeJavaScriptInIsolatedWorld = async () => [1000,600];
+  assert.equal((await input.viewport(page)).height,600);
+});
+
 test('只认列出的操作：位置在画面内、滑动有限度、文字有上限、按键在名单里', () => {
   assert.deepEqual(cleanInput({kind: 'tap', x: 0.25, y: 1, extra: 'dropped'}), {kind: 'tap', x: 0.25, y: 1});
   assert.deepEqual(cleanInput({kind: 'scroll', x: 0, y: 0, dx: 0, dy: -0.5}), {kind: 'scroll', x: 0, y: 0, dx: 0, dy: -0.5});

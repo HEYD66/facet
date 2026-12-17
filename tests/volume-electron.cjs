@@ -26,6 +26,28 @@ app.whenReady().then(async()=>{try{
  await ui(`document.querySelector('.tab [data-vol="${a.id}"]').click()`);await wait(()=>!A().webContents.isAudioMuted()&&c.store.get(a.id).muted===undefined,'tab left-click unmute');
  await ui(`document.querySelector('.tab [data-vol="${a.id}"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))`);await wait(()=>ui(`document.querySelector('#volumePop').open&&view==='browser'`),'popover');await wait(()=>!A().getVisible(),'page hidden under popover');
  const drag=v=>ui(`(()=>{const r=document.querySelector('#volRange');r.value='${v}';r.dispatchEvent(new Event('input',{bubbles:true}));r.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ const input=v=>ui(`(()=>{const r=document.querySelector('#volRange');r.value='${v}';r.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+ const commit=c.store.commit;
+ let writes=0,writeMs=0;
+ c.store.commit=function(...args){
+  const start=performance.now();
+  try{return commit.apply(this,args);}finally{writes++;writeMs+=performance.now()-start;}
+ };
+ try{
+  for(const v of [75,50,25,0,10,30,50,70]){
+   await input(v);
+   await wait(async()=>near(await pageVol(),v/100)&&near(await frameVol(),v/100),'slider preview '+v);
+   assert.equal(A().webContents.isAudioMuted(),v===0);
+  }
+  const previewWrites=writes;
+  await ui('document.getElementById("volRange").dispatchEvent(new Event("change",{bubbles:true}))');
+  await wait(()=>c.store.get(a.id).volume===70,'save on release');
+  console.log('VOLUME_DRAG',JSON.stringify({steps:8,previewWrites,writes,writeMs:Math.round(writeMs*10)/10}));
+  assert.equal(previewWrites,0,'do not rewrite the instance file while dragging');
+  assert.equal(writes,1,'release saves the final value once');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'instances.json'),'utf8')).instances.find(row=>row.id===a.id).volume,70);
+  ok('A continuous slider drag previews the actual page and iframe and writes the final setting once');
+ }finally{c.store.commit=commit;}
  await drag(40);await wait(async()=>c.store.get(a.id).volume===40&&near(await pageVol(),0.4)&&near(await frameVol(),0.4),'volume 40 applied');assert.equal(await ui(`document.querySelector('#volPct').textContent`),'40%');assert.equal(A().webContents.isAudioMuted(),false);
  ok('Tab speaker left-click toggles mute; right-click opens the volume bar; 40% scales the page video and a cross-site iframe video');
  await A().webContents.executeJavaScript('document.getElementById("v").volume=0.5');await wait(async()=>near(await pageVol(),0.2),'page-set volume rescaled');ok('When the page changes its own volume, the instance volume is applied on top (0.5 × 40%)');
@@ -45,6 +67,40 @@ app.whenReady().then(async()=>{try{
  c.store.update(a.id,{network:{mode:'direct',nodeName:''}});const b=c.store.create('音量B');c.store.update(b.id,{url:base});await c.start(b.id);const B=()=>c.runtimes.get(b.id).view;await wait(()=>!B().webContents.isLoading(),'independent B loaded');const identity=A().webContents.id;
  const right=selector=>ui(`(()=>{const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2});document.querySelector(${JSON.stringify(selector)}).querySelector('svg').dispatchEvent(e);return e.defaultPrevented})()`);
  const click=selector=>ui(`document.querySelector(${JSON.stringify(selector)}).click()`),closeVolume=async()=>{await ui('document.querySelector("#volumePop").close()');await wait(()=>A().getVisible(),'grid page restored after volume panel');};
+ const openTab=id=>right('.tab [data-vol="'+id+'"]');
+ await openTab(a.id);
+ await input(65);
+ await wait(async()=>near(await pageVol(),.65),'preview before switching');
+ assert.equal(c.store.get(a.id).volume,50);
+ await openTab(b.id);
+ await wait(()=>c.store.get(a.id).volume===65,'save previous preview before switching');
+ await sleep(130);
+ assert.equal(await ui('volId'),b.id,'a late close event must not clear the new volume panel');
+ assert.equal(c.volumeFor(b.id),100);
+ await input(35);
+ await wait(()=>c.volumeFor(b.id)===35,'preview on second instance');
+ assert.equal(c.store.get(b.id).volume,undefined);
+ for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode:'Escape'});
+ await wait(()=>c.store.get(b.id).volume===35&&ui('!document.querySelector("#volumePop").open'),'escape commits the last preview');
+ const persisted=JSON.parse(fs.readFileSync(path.join(root,'instances.json'),'utf8')).instances;
+ assert.equal(persisted.find(row=>row.id===a.id).volume,65);
+ assert.equal(persisted.find(row=>row.id===b.id).volume,35);
+ ok('Switching the volume panel and pressing Escape saves each instance separately');
+ c.setVolume(b.id,100);
+ c.setVolume(a.id,50);
+ await openTab(a.id);
+ await input(22);
+ await wait(async()=>near(await pageVol(),.22),'preview before rejected save');
+ c.store.commit=()=>{throw Error('simulated write failure');};
+ try{
+  await ui('document.getElementById("volRange").dispatchEvent(new Event("change",{bubbles:true}))');
+  await wait(async()=>near(await pageVol(),.5)&&near(await frameVol(),.5),'audio restored on failed save');
+  await wait(()=>ui('document.getElementById("volRange").value==="50"'),'slider restored on failed save');
+ }finally{c.store.commit=commit;}
+ assert.equal(c.store.get(a.id).volume,50);
+ assert.equal(c.runtimes.get(a.id).volumePreview,undefined);
+ await closeVolume();
+ ok('A rejected save restores the slider and the real page and iframe volume');
  for(const mode of ['live','saver']){
   await ui(`gridPrefs.mode=${JSON.stringify(mode)};route('grid')`);const tile=`.grid-tile[data-grid-id="${a.id}"] [data-vol]`;await wait(()=>ui(`!!document.querySelector(${JSON.stringify(tile)})`),'tile speaker '+mode);
   assert((await ui(`document.querySelector(${JSON.stringify(tile)}).title`)).includes('左键'));
@@ -60,4 +116,18 @@ app.whenReady().then(async()=>{try{
   const outcome=JSON.parse(fs.readFileSync(path.join(root,'instances.json'),'utf8'));assert.equal(outcome.instances.find(x=>x.id===a.id).volume,50);assert.equal(outcome.instances.find(x=>x.id===a.id).muted,undefined);await ui('document.querySelector("[data-grid-act=unzoom]").click()');ok(mode+' grid tile and zoom: left mute, right volume, keyboard, real media scaling, zero-volume recovery and independent/global mute');
  }
  await c.stop(a.id);await c.start(a.id);await ui(`route('browser',${JSON.stringify(a.id)})`);await wait(async()=>!A().webContents.isLoading()&&near(await pageVol(),0.5)&&near(await frameVol(),0.5),'grid adjustment after instance restart');assert.equal(B().webContents.isAudioMuted(),false);ok('Grid audio adjustments persist after instance restart without affecting the other instance');
-}catch(e){errors.push(e.stack||String(e));console.error(e);}finally{try{await c?.closeAll();}catch(e){errors.push(e.message);}win?.destroy();s1?.close();s2?.close();const report={platform:process.platform,electron:process.versions.electron,passed:results.length,results,errors};fs.writeFileSync(path.join(__dirname,`volume-${process.platform}.json`),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));app.exit(errors.length?1:0);}});
+ await openTab(a.id);
+ await input(20);
+ await wait(async()=>near(await pageVol(),.2),'transient volume before renderer reload');
+ const wc=A().webContents;
+ await win.loadFile(path.join(__dirname,'../src/renderer/index.html'));
+ await wait(async()=>c.runtimes.get(a.id).volumePreview===undefined&&near(await pageVol(),.5),'state restored after control reload');
+ assert.equal(A().webContents,wc);
+ assert.equal(c.store.get(a.id).volume,50);
+ c.previewVolume(a.id,10);
+ const stopped=c.runtimes.get(a.id);
+ await c.stop(a.id);
+ assert.equal(stopped.volumePreview,undefined);
+ assert.equal(c.volumeFor(a.id),50);
+ ok('A control reload and an instance stop discard transient volume without overwriting saved audio');
+}catch(e){errors.push(e.stack||String(e));console.error(e);}finally{try{await c?.closeAll();}catch(e){errors.push(e.message);}win?.destroy();s1?.close();s2?.close();const report={platform:process.platform,electron:process.versions.electron,passed:results.length,results,errors};fs.writeFileSync(path.join(root,`volume-${process.platform}.json`),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));app.exit(errors.length?1:0);}});

@@ -1,5 +1,7 @@
 'use strict';
 const {setPageVisible}=require('./background-rendering.cjs');
+const gridThumbnails=require('./grid-thumbnails.cjs');
+const {GridMotion}=require('./grid-motion.cjs');
 const fs=require('node:fs'),path=require('node:path');
 const {app,session,screen,BrowserWindow,WebContentsView,View}=require('electron');
 const {installWebRTCPolicy}=require('./webrtc-policy.cjs');
@@ -17,6 +19,12 @@ const {commitDeletionMetadata}=require('./deletion-commit.cjs');
 // 经代理访问时表示「连不上代理/节点」的页面错误码：-130 代理连接失败、-111 隧道失败、-100/-101 连接关闭或重置、
 // -118/-7 超时、-324 空响应、-109 地址不可达。只用于提醒，不会切换节点或改为直连。
 const PROXY_FAILURES=new Set([-130,-111,-100,-101,-118,-7,-324,-109]);
+// The renderer can fold a newer scroll offset into a queued layout. Recheck
+// visibility against that offset, using the same rounded bounds as the canvas.
+function saverTileVisible(tile,viewport,scrollTop){
+ return tile.x>=0&&tile.x+tile.width<=viewport.width&&
+  tile.y>=scrollTop&&tile.y+tile.height<=scrollTop+viewport.height;
+}
 class Controller {
  constructor(window,dir,binary){installWebRTCPolicy(app);require('./browser-network-policy.cjs').installBrowserNetworkPolicy(app);this.window=window;const existing=fs.existsSync(path.join(dir,'instances.json'));this.store=new Store(dir);this.dir=dir;this.diagnosticOutput=require('./runtime-output.cjs').outputFor(dir);this.networkTrace=new (require('./network-trace.cjs').NetworkTrace)(dir);this.binary=binary;this.runtimes=new Map();this.networkCaptures=new Map();this.queues=new Map();this.logs=new Map();this.activeId=null;this.bounds=null;this.disposing=false;this.startTail=Promise.resolve();if(!this.store.list().length&&!fs.existsSync(this.store.file))this.store.create('主工作区');this.library=new Library(dir,this.store,{trace:this.networkTrace});this.workspace=new Workspace(dir,{onEvent:row=>require('./runtime-output.cjs').writeRuntimeEvent(row,this.diagnosticOutput)});this.extensions=new (require('./extensions.cjs').InstanceExtensions)(this,dir);this.nodeNetwork=new (require('./node-network.cjs').NodeNetwork)(dir);this.diagnostics=new Diagnostics(this);this.freeNodes=new (require('./free-nodes.cjs').FreeNodes)(this);this.transfer=new (require('./instance-transfer.cjs').InstanceTransfer)(this);this.workspace.log('application','应用已就绪；随应用启动按各实例设置执行');this.controlConsole=event=>{if(['warning','error'].includes(event.level))this.diagnosticOutput.record('stderr',event.message,{source:'control'});};window.webContents.on?.('console-message',this.controlConsole);
   try{const recovered=recoverProcessHosts(path.join(dir,'core-runtime'));if(recovered.terminated||recovered.removed||recovered.skipped)this.workspace.log('application',`已恢复代理进程租约：终止 ${recovered.terminated} 个进程，清理 ${recovered.removed} 个标记`+(recovered.skipped?`，跳过 ${recovered.skipped} 个无效标记`:''),recovered.skipped?'WARN':'INFO');}catch{this.workspace.log('application','代理进程租约恢复失败，将在下次启动重试','WARN');}
@@ -49,20 +57,110 @@ class Controller {
   for(const event of this.workspace.events)if(event.instanceId&&!warnings.has(event.instanceId)&&['ERROR','WARN'].includes(event.level))warnings.set(event.instanceId,event);
   return {instanceManagement:require('./instance-groups.cjs').snapshot(this.store.data),nodePorts:{...this.proxyPool.snapshot(),mode:require('./proxy-mode.cjs').modeOf(this),switching:!!this.proxyModeSwitching,busy:!!this.nodePortAbort||!!this.proxyModeSwitching,lastResult:this.nodePortResult||null},transferProgress:this.transfer.progress||null,transferOutcome:this.transferOutcome||null,...this.workspace.snapshot(this.library),extensions:this.extensions.snapshot(),builtinExtensions:require('./builtin-extensions.cjs').listBuiltinExtensions(this.extensions.catalog),control:this.controlApi?.uiSnapshot()||{enabled:false,running:false,apiPort:null,cdpPort:null,token:null,restartRequired:false},lan:this.lanAccess?.uiSnapshot()||{enabled:false,running:false,port:null,error:'',viewers:0,addresses:[]},creationProgress:this.creationProgress||null,batchDeletion:this.batchDeletion?{id:this.batchDeletion.id,running:this.batchDeletion.running,total:this.batchDeletion.total,done:this.batchDeletion.done,removed:this.batchDeletion.removed,failed:this.batchDeletion.failed,cleanupPending:this.batchDeletion.cleanupPending}:null,batchReset:this.batchReset?{id:this.batchReset.id,running:this.batchReset.running,total:this.batchReset.total,done:this.batchReset.done,reset:this.batchReset.reset,failed:this.batchReset.failed}:null,batchCreation:this.batchCreation?{id:this.batchCreation.id,running:this.batchCreation.running,cancelling:this.batchCreation.cancelling,total:this.batchCreation.total,done:this.batchCreation.done,created:this.batchCreation.created,failed:this.batchCreation.failed}:null,versions:{app:require('./application-version.cjs').applicationVersion(app),electron:process.versions.electron},library:require('./node-evidence.cjs').summaries(this),diagnostics:this.diagnostics.snapshot(),freeNodes:this.freeNodes.snapshot(),nodeNetwork:this.nodeNetwork.snapshot(),activeId:this.activeId,coreInstalled:fs.existsSync(this.binary),audioMuted:this.store.muted,instances:this.store.list().map(x=>{const r=this.runtimes.get(x.id),source=this.store.source(x.id),warning=warnings.get(x.id);return {...x,...require('./browser-tabs.cjs').snapshot(x,r),assignment:this.assignment(x.id,source),lastError:warning?.text||'',lastErrorAt:warning?.time||'',lastLoadedAt:r?.lastLoadedAt||'',pageState:r?.pageState||'未启动',coreVersion:r?.coreVersion||'',status:r?.status||'stopped',error:r?.error||'',proxyAlert:r?.status==='running'&&r.proxyAlert?r.proxyAlert.message:'',proxyAlertAt:r?.status==='running'&&r.proxyAlert?r.proxyAlert.at:'',title:r?.title||'',currentURL:r?.url||x.url,canBack:r?.view&&!r.view.webContents.isDestroyed()?r.view.webContents.navigationHistory.canGoBack():false,canForward:r?.view&&!r.view.webContents.isDestroyed()?r.view.webContents.navigationHistory.canGoForward():false,nodeDiagnosticKeys:Object.fromEntries(source.nodes.map(n=>[n.name,require('./instance-node.cjs').nodeDiagnosticKey(x.id,n)])),nodes:source.nodes.map(n=>n.name),subscription:this.store.subscriptionSummary(x.id,source),pid:r?.core?.child?.pid||null,proxyPort:r?.core?.proxyPort||null,logs:this.logs.get(x.id)||[]};})};}
  // 静音：全部静音 或 实例自己静音 时，该实例的网页、弹窗以及同一会话里的扩展页面都不出声。状态写入 instances.json，重启后保持；不需要重启实例。
- mutedFor(id){return this.store.muted||this.store.list().some(x=>x.id===id&&(x.muted===true||x.volume===0));}
+ mutedFor(id){
+  if(this.store.muted)return true;
+  const preview=this.runtimes.get(id)?.volumePreview;
+  if(preview!==undefined)return preview===0;
+  return this.store.list().some(x=>x.id===id&&(x.muted===true||x.volume===0));
+ }
  // 音量：Electron 没有单个网页的音量接口。每个实例会话注册一个隔离环境的脚本（volume-preload.cjs，网页脚本看不到），
  // 按实例音量缩放网页里 <video>/<audio> 的音量；包括子框架（nodeIntegrationInSubFrames 只让脚本进子框架，沙盒下不开放 Node）。
- volumeFor(id){const x=this.store.list().find(x=>x.id===id);const v=Number.isInteger(x?.volume)?x.volume:100;return Math.max(0,Math.min(100,v));}
+ volumeFor(id){const x=this.store.list().find(x=>x.id===id);const v=this.runtimes.get(id)?.volumePreview??x?.volume??100;return Number.isInteger(v)?Math.max(0,Math.min(100,v)):100;}
  volumePreload(s){volumeOwners.add(this);installVolumeIPC();require('./tile-input.cjs').installIPC(this);try{const have=new Set((s.getPreloadScripts?.()||[]).map(p=>p.id));if(!have.has('facet-volume'))s.registerPreloadScript({id:'facet-volume',type:'frame',filePath:path.join(__dirname,'volume-preload.cjs')});if(!have.has('facet-tile-input'))s.registerPreloadScript({id:'facet-tile-input',type:'frame',filePath:path.join(__dirname,'tile-input-preload.cjs')});}catch(e){this.workspace?.log?.('application','音量脚本注册失败：'+e.message,'WARN');}}
  volumeForSession(ses,strict){for(const [id,r] of this.runtimes)if(r.session===ses)return this.volumeFor(id)/100;return strict?null:1;}
- sendVolume(id){const r=this.runtimes.get(id);if(!r?.session)return;const f=this.volumeFor(id)/100;for(const wc of require('electron').webContents.getAllWebContents()){try{if(wc.isDestroyed()||wc.session!==r.session)continue;for(const frame of wc.mainFrame.framesInSubtree)try{frame.send('facet:volume',f);}catch{}}catch{}}}
- setVolume(id,volume){const x=this.store.get(id),v=Math.round(Number(volume));const patch={volume:v};if(v>0&&x.muted)patch.muted=false;this.store.update(id,patch);this.applyAudio(id);this.sendVolume(id);this.emitSoon();return {volume:this.volumeFor(id),muted:this.store.get(id).muted===true};}
- applyAudio(id){const r=this.runtimes.get(id);if(!r)return;const muted=this.mutedFor(id),list=new Set();const add=wc=>{if(wc&&!wc.isDestroyed())list.add(wc);};add(r.view?.webContents);for(const w of r.popups||[])if(!w.isDestroyed())add(w.webContents);const ses=r.view?.webContents?.session;if(ses)for(const wc of require('electron').webContents.getAllWebContents())try{if(!wc.isDestroyed()&&wc.session===ses)add(wc);}catch{}for(const wc of list)try{wc.setAudioMuted(muted);}catch{}}
- setMuted(id,muted){if(id==null)this.store.setMuted(muted===true);else{this.store.get(id);this.store.update(id,{muted:muted===true});}for(const key of this.runtimes.keys())this.applyAudio(key);this.emit();return {global:this.store.muted,instance:id==null?undefined:this.mutedFor(id)};}
- emit(){if(this.emitTimer){clearTimeout(this.emitTimer);this.emitTimer=null;}if(!this.window.isDestroyed()&&!this.disposing)this.controlState.send(this.snapshot());this.lanAccess?.changed();}
+ previewVolume(id,volume){
+  if(!Number.isInteger(volume)||volume<0||volume>100)throw Error('音量必须为 0–100');
+  const r=this.runtimes.get(id);
+  if(r?.status!=='running'||r.volumePreview===volume)return;
+  r.volumePreview=volume;
+  this.applyAudio(id,true);
+ }
+ cancelVolumePreview(id){
+  const r=this.runtimes.get(id);
+  if(r?.volumePreview===undefined)return;
+  delete r.volumePreview;
+  if(r.status==='running')this.applyAudio(id,true);
+ }
+ setVolume(id,volume){
+  const x=this.store.get(id),v=Math.round(Number(volume)),r=this.runtimes.get(id);
+  const patch={volume:v};
+  if(v>0&&x.muted)patch.muted=false;
+  try{
+   if(v!==(x.volume??100)||patch.muted===false)this.store.update(id,patch);
+  }finally{
+   // If saving failed, restore the last durable volume before reporting it.
+   if(r)delete r.volumePreview;
+   this.applyAudio(id,true);
+  }
+  this.emitSoon();
+  return {volume:this.volumeFor(id),muted:this.store.get(id).muted===true};
+ }
+ applyAudio(id,sendVolume=false){
+  // One enumeration includes unselected tabs, extension pages and popups.
+  // Reuse it for both native mute and the per-frame media volume update.
+  const sessions=new Map(),targets=new Map();
+  const collect=(key,r)=>{
+   if(!r)return;
+   const muted=this.mutedFor(key),wc=r.view?.webContents;
+   if(wc&&!wc.isDestroyed())targets.set(wc,muted);
+   const session=r.session||(wc&&!wc.isDestroyed()?wc.session:null);
+   if(session&&(r.view||r.status==='starting'))sessions.set(session,muted);
+   for(const popup of r.popups||[])if(!popup.isDestroyed())targets.set(popup.webContents,muted);
+  };
+  if(id==null){for(const [key,r] of this.runtimes)collect(key,r);}
+  else collect(id,this.runtimes.get(id));
+  if(sessions.size)for(const wc of require('electron').webContents.getAllWebContents()){
+   try{
+    if(wc.isDestroyed())continue;
+    const muted=sessions.get(wc.session);
+    if(muted!==undefined)targets.set(wc,muted);
+   }catch{} // A popup may close during enumeration.
+  }
+  const volume=sendVolume?this.volumeFor(id)/100:null;
+  for(const [wc,muted]of targets){
+   try{wc.setAudioMuted(muted);}catch{}
+   if(sendVolume)try{
+    if(!sessions.has(wc.session))continue;
+    for(const frame of wc.mainFrame.framesInSubtree)try{frame.send('facet:volume',volume);}catch{}
+   }catch{}
+  }
+ }
+ setMuted(id,muted){
+  if(id==null)this.store.setMuted(muted===true);
+  else{this.store.get(id);this.store.update(id,{muted:muted===true});}
+  const r=this.runtimes.get(id),restore=r?.volumePreview!==undefined;
+  if(restore)delete r.volumePreview;
+  this.applyAudio(id,restore);
+  this.emit();
+  return {global:this.store.muted,instance:id==null?undefined:this.mutedFor(id)};
+ }
+ emit(){
+  if(this.emitTimer){clearTimeout(this.emitTimer);this.emitTimer=null;}
+  this.titleChanges=null;
+  if(!this.window.isDestroyed()&&!this.disposing)this.controlState.send(this.snapshot());
+  this.lanAccess?.changed();
+ }
  // 网页标题/加载状态、检测进度这类高频变化合并为一次推送；其他操作仍立即推送。
- emitSoon(){if(this.emitTimer)return;this.emitTimer=setTimeout(()=>{this.emitTimer=null;this.emit();},60);}
- flushEmit(){if(this.emitTimer)this.emit();}
+ emitSoon(titleId){
+  // Any non-title event in this batch needs the ordinary full comparison.
+  if(!this.emitTimer){
+   this.titleChanges=new Set();
+   this.emitTimer=setTimeout(()=>this.flushEmit(),60);
+  }
+  if(typeof titleId==='string')this.titleChanges?.add(titleId);
+  else this.titleChanges=null;
+ }
+ flushEmit(){
+  if(!this.emitTimer)return;
+  clearTimeout(this.emitTimer);
+  this.emitTimer=null;
+  const ids=this.titleChanges;
+  this.titleChanges=null;
+  if(ids?.size&&!this.disposing&&!this.window.isDestroyed()&&
+     this.controlState.titles(ids,this.store.list(),this.runtimes)){
+   this.lanAccess?.changed();
+  }else this.emit();
+ }
  revealBrowserView(id,r){if(!r?.view)return;const stillActive=view=>this.activeId===id&&!this.grid&&this.bounds&&this.runtimes.get(id)===r&&r.view===view&&r.status==='running'&&!view.webContents.isDestroyed();
   const show=view=>{if(!stillActive(view))return;setPageVisible(view,true);};
   if(r.viewportTiled&&r.viewportWork){
@@ -71,9 +169,34 @@ class Controller {
    return;
   }
   show(r.view);}
- choose(id){if(id!==null)this.store.get(id);if(id!==this.activeId)this.extensions?.closeAnchoredPopup('context-change');this.activeId=id;if(this.grid){this.applyGrid();this.emit();return;}for(const [key,r]of this.runtimes){const visible=key===id&&r.status==='running'&&!!this.bounds;if(r.view){if(key===id&&this.bounds)this.setDevToolsLayout(r,this.bounds);if(visible)this.revealBrowserView(key,r);else{setPageVisible(r.view,false);}}if(r.extensionSidePanel)r.extensionSidePanel.setVisible(visible);if(r.devtoolsView)r.devtoolsView.setVisible(visible&&r.devtoolsOpen);if(r.devtoolsHandleView)r.devtoolsHandleView.setVisible(visible&&r.devtoolsOpen);}this.emit();}
+ hideBrowserView(r){
+  if(!r)return;
+  if(r.view&&!r.view.webContents.isDestroyed()&&r.view.getVisible())setPageVisible(r.view,false);
+  r.devtoolsView?.setVisible(false);
+  r.devtoolsHandleView?.setVisible(false);
+  r.extensionSidePanel?.setVisible(false);
+ }
+ choose(id,{selectionOnly=false}={}){
+  if(id!==null)this.store.get(id);
+  const previous=this.activeId;
+  if(id!==previous)this.extensions?.closeAnchoredPopup('context-change');
+  this.activeId=id;
+  if(this.grid){this.applyGrid();this.emit();return;}
+  // Outside the grid only the previous browser view can be on screen. Other
+  // instances start hidden and keep their existing rendering policy.
+  if(previous!==id)this.hideBrowserView(this.runtimes.get(previous));
+  const r=this.runtimes.get(id);
+  if(r?.view&&this.bounds&&r.status==='running'){
+   this.setDevToolsLayout(r,this.bounds);
+   this.revealBrowserView(id,r);
+  }else this.hideBrowserView(r);
+  if(selectionOnly&&!this.emitTimer&&!this.disposing&&!this.window.isDestroyed()&&
+     this.controlState.select(id,this.store.list())){
+   this.lanAccess?.changed();
+  }else this.emit();
+ }
  async capturePageFrame(id){const r=this.runtimes.get(id);if(id!==this.activeId||!this.bounds||r?.status!=='running'||!r.view||r.view.webContents.isDestroyed())return null;const image=await r.view.webContents.capturePage();return image.isEmpty()?null:'data:image/jpeg;base64,'+image.toJPEG(90).toString('base64');}
- layout(id,bounds){if(id!==this.activeId)return;const [width,height]=this.window.getContentSize();if(!bounds){this.bounds=null;if(this.grid)return;for(const r of this.runtimes.values()){setPageVisible(r.view,false);r.devtoolsView?.setVisible(false);r.devtoolsHandleView?.setVisible(false);r.extensionSidePanel?.setVisible(false);}return;}const b={x:Math.max(0,Math.round(Number(bounds.x))),y:Math.max(0,Math.round(Number(bounds.y))),width:Math.round(Number(bounds.width)),height:Math.round(Number(bounds.height))};if(!Object.values(b).every(Number.isFinite)||b.width<1||b.height<1)return;b.width=Math.min(b.width,width-b.x);b.height=Math.min(b.height,height-b.y);if(b.width<1||b.height<1)return;if(this.grid)this.setGrid(null);this.bounds=b;this.lastPageSize={width:b.width,height:b.height};const r=this.runtimes.get(id);if(r?.view){this.setDevToolsLayout(r,b);if(r.status==='running')this.revealBrowserView(id,r);else setPageVisible(r.view,false);}}
+ layout(id,bounds){if(id!==this.activeId)return;if(!bounds){this.bounds=null;if(!this.grid)this.hideBrowserView(this.runtimes.get(id));return;}const [width,height]=this.window.getContentSize();const b={x:Math.max(0,Math.round(Number(bounds.x))),y:Math.max(0,Math.round(Number(bounds.y))),width:Math.round(Number(bounds.width)),height:Math.round(Number(bounds.height))};if(!Object.values(b).every(Number.isFinite)||b.width<1||b.height<1)return;b.width=Math.min(b.width,width-b.x);b.height=Math.min(b.height,height-b.y);if(b.width<1||b.height<1)return;if(this.grid)this.setGrid(null);this.bounds=b;this.lastPageSize={width:b.width,height:b.height};const r=this.runtimes.get(id);if(r?.view){this.setDevToolsLayout(r,b);if(r.status==='running')this.revealBrowserView(id,r);else setPageVisible(r.view,false);}}
  setDevToolsLayout(r,bounds){if(!r?.view||!bounds)return;const hasPanel=!!r.devtoolsView&&r.devtoolsOpen;const handleWidth=hasPanel?8:0;const maxPanel=Math.max(320,bounds.width-320-handleWidth);const panel=hasPanel?Math.min(maxPanel,Math.max(320,Math.round(r.devtoolsWidth||bounds.width*.38))):0;const sideWidth=r.extensionSidePanel?Math.min(320,Math.max(0,bounds.width-panel-handleWidth-320)):0;const pageWidth=Math.max(1,bounds.width-panel-handleWidth-sideWidth);const page={...bounds,width:pageWidth};if(r.extensionSidePanel){r.extensionSidePanel.setBounds({x:bounds.x+bounds.width-sideWidth,y:bounds.y,width:Math.max(1,sideWidth),height:bounds.height});r.extensionSidePanel.setVisible(sideWidth>0&&r===this.runtimes.get(this.activeId)&&!this.grid);}const shown=require('./viewport.cjs').presentedBounds(r.environment,page,r.remoteViewport);r.view.setBounds(shown);this.fitViewport(r,shown);require("./background-rendering.cjs").scheduleViewportRestore(this.window,r,r.tabs?.get(r.activeTabId));if(r.devtoolsHandleView){r.devtoolsHandleView.setBounds({x:bounds.x+pageWidth,y:bounds.y,width:handleWidth,height:bounds.height});r.devtoolsHandleView.setVisible(hasPanel&&r.status==='running'&&r===this.runtimes.get(this.activeId));}if(r.devtoolsView){r.devtoolsView.setBounds({x:bounds.x+pageWidth+handleWidth,y:bounds.y,width:Math.max(1,panel),height:bounds.height});r.devtoolsView.setVisible(hasPanel&&r.status==='running'&&r===this.runtimes.get(this.activeId));}}
  resizeDevTools(senderId,message={}){const r=[...this.runtimes.values()].find(item=>item.devtoolsHandleView?.webContents?.id===senderId);if(!r||!this.bounds||!r.devtoolsOpen)return;const cursor=screen.getCursorScreenPoint().x;const type=message?.type;if(type==='start'){r.devtoolsResize={cursor,width:r.devtoolsWidth||Math.round(this.bounds.width*.38)};return;}if(type==='end'){r.devtoolsResize=null;return;}if(type!=='move'||!r.devtoolsResize)return;const max=Math.max(320,this.bounds.width-320-8);r.devtoolsWidth=Math.max(320,Math.min(max,Math.round(r.devtoolsResize.width-(cursor-r.devtoolsResize.cursor))));this.setDevToolsLayout(r,this.bounds);}
  // 手机访问：手机在用这个实例时，页面按手机屏幕的大小排版（相当于把浏览器窗口拉窄），仍是 1:1、不缩放；
@@ -86,12 +209,23 @@ class Controller {
   const same=JSON.stringify(next)===JSON.stringify(r.remoteViewport||null);if(same&&!force)return true;
   r.remoteViewport=next;if(this.grid)return true;
   if(id===this.activeId&&this.bounds){this.setDevToolsLayout(r,this.bounds);return true;}
-  const [width,height]=this.window.getContentSize(),host=this.bounds||(this.lastPageSize?{x:0,y:0,...this.lastPageSize}:{x:0,y:0,width,height});
-  const shown=require('./viewport.cjs').presentedBounds(r.environment,host,next);r.view.setBounds(shown);this.fitViewport(r,shown);return true;
+  this.fitOffscreenViewport(r,next);
+  return true;
  }
- fitViewport(r,bounds,tile=false){if(!r.environment||!r.view||r.status!=='running')return;const wc=r.view.webContents,env=r.environment,vp=require('./viewport.cjs');const send=tile||!!(env.width||env.scale||env.fingerprint?.enabled&&env.fingerprint.hardware);
+ fitOffscreenViewport(r,cap){
+  const [width,height]=this.window.getContentSize(),host=this.bounds||(this.lastPageSize?{x:0,y:0,...this.lastPageSize}:{x:0,y:0,width,height});
+  const shown=require('./viewport.cjs').presentedBounds(r.environment,host,cap);
+  r.view.setBounds(shown);
+  this.fitViewport(r,shown,false,true);
+ }
+ fitViewport(r,bounds,tile=false,offscreen=false){if(!r.environment||!r.view||r.status!=='running')return;const env=r.environment,vp=require('./viewport.cjs');const send=tile||!!(env.width||env.scale||env.fingerprint?.enabled&&env.fingerprint.hardware);
  // 宫格格子用缩放渲染（tileMetrics）；离开宫格后，不需要视口覆盖的实例清除覆盖，恢复正常。
- const metrics=tile?vp.tileMetrics(env,bounds,this.gridBase(),this.screenSize()):vp.deviceMetrics(env,bounds);const key=(tile?'tile:':'')+JSON.stringify(metrics);if(key===r.viewportKey&&!r.viewportPending)return;r.viewportPending={metrics,key,send};if(r.viewportWork)return;r.viewportWork=(async()=>{while(r.viewportPending&&r.view&&!wc.isDestroyed()){const next=r.viewportPending;r.viewportPending=null;if(next.key===r.viewportKey)continue;if(next.send)await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride',next.metrics);else if(r.viewportTiled)await wc.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');r.viewportTiled=next.send&&next.key.startsWith('tile:');r.viewportKey=next.key;require('./tile-input.cjs').changed(r,wc);}})().catch(()=>{if(r.view&&!wc.isDestroyed()){r.viewportKey=null;require('./tile-input.cjs').changed(r,wc);}}).finally(()=>{r.viewportWork=null;});}
+ const metrics=tile?vp.tileMetrics(env,bounds,this.gridBase(),this.screenSize()):vp.deviceMetrics(env,bounds);
+ // A never-shown tab can still have its startup size override. While it is
+ // hidden, follow the cast's native bounds, including the return to desktop.
+ const temporary=!send&&(offscreen||!!r.tabs?.get(r.activeTabId)?.backgroundViewport)&&
+    !r.view.getVisible()&&metrics.width>0&&metrics.height>0;
+ require('./tab-viewport.cjs').apply(r,{metrics,tile,send,temporary},require('./tile-input.cjs').changed);}
  requireInstanceGroup(id,expectedGroupId){if(expectedGroupId===undefined)return;const row=this.store.get(id);if((row.groupId??null)!==expectedGroupId)throw Error(`实例「${row.name}」已移出该分组`);}
  async start(id,{autoStart=false,proxyModeTransition=false,expectedGroupId}={}){if(this.proxyModeSwitching&&!proxyModeTransition)throw Error(require('./proxy-mode.cjs').busyMessage);return this.queue(id,()=>{const next=this.startTail.catch(()=>{}).then(async()=>{if(autoStart&&(this.disposing||!this.store.list().some(x=>x.id===id&&x.autoStart===true)))return false;this.requireInstanceGroup(id,expectedGroupId);await this.startInner(id,{proxyModeTransition});return autoStart?true:undefined;});this.startTail=next;return next;});}
  startOnLaunch(){return require('./startup-instances.cjs').startOnLaunch(this);}
@@ -105,7 +239,10 @@ class Controller {
  await this.transfer.hydrateCookies(id);s.setUserAgent(x.environment.userAgent||nativeUserAgent(),x.environment.language);
  const browserTabs=require('./browser-tabs.cjs');await browserTabs.initialize(this,id,r,x);
  if(this.extensions.catalog.enabled(id).length)await this.extensions.load(r,id);
- r.status='running';this.transfer.consumeCookies(id);this.choose(this.activeId);this.log(id,x.network.mode==='direct'?'本机 IP 直连 · 已建立独立持久会话':'代理模式 · 连接失败不会回退直连');browserTabs.navigateRestored(this,id,r);
+ r.status='running';this.transfer.consumeCookies(id);
+ // An inactive browser starts hidden. The log below publishes its running state.
+ if(this.grid||this.activeId===id)this.choose(this.activeId);
+ this.log(id,x.network.mode==='direct'?'本机 IP 直连 · 已建立独立持久会话':'代理模式 · 连接失败不会回退直连');browserTabs.navigateRestored(this,id,r);
  }catch(e){r.status='error';r.error=e.message;this.destroyView(r);try{await r.core?.stop();}catch(stopError){r.error+='；'+stopError.message;}this.log(id,r.error,'ERROR');throw Error(r.error);}}
  popupAllowed(id,r){return this.runtimes.get(id)===r&&['starting','running'].includes(r.status)&&(r.popups?.size||0)<4;}
  popupOptions(x){return {action:'allow',overrideBrowserWindowOptions:{parent:this.window,minWidth:360,minHeight:320,autoHideMenuBar:true,title:x.name+' · 弹出窗口',backgroundColor:'#ffffff',webPreferences:{backgroundThrottling:false,sandbox:true,nodeIntegration:false,contextIsolation:true,webSecurity:true}}};}
@@ -122,7 +259,13 @@ class Controller {
  noteProxyIssue(id,r,message,_strong){if(this.runtimes.get(id)!==r||!r.core||!['running','starting'].includes(r.status))return;const now=Date.now();r.issueTimes=(r.issueTimes||[]).filter(t=>now-t<30000);r.issueTimes.push(now);if(r.issueTimes.length>20)r.issueTimes=r.issueTimes.slice(-20);this.emitSoon();}
  notePageFailure(id,r,code,url){if(this.runtimes.get(id)!==r||!r.core||!PROXY_FAILURES.has(code))return;let key='unknown';try{key=new URL(url||'').origin;}catch{}const now=Date.now();r.pageFailureSites=(r.pageFailureSites||[]).filter(x=>now-x.at<30000);if(!r.pageFailureSites.some(x=>x.key===key))r.pageFailureSites.push({key,at:now});if(r.pageFailureSites.length<2)return;const first=!r.proxyAlert;r.proxyAlert={message:'多个网站经代理加载失败，可能是节点链路异常；单个网站失败不会触发此提醒',at:new Date().toISOString()};if(first)this.log(id,'代理可能已断开：多个网站经代理加载失败。未自动切换节点，也不会改为直连；可在代理管理检测或更换节点','WARN');this.emitSoon();}
  clearProxyAlert(id,r){r.issueTimes=[];r.pageFailureSites=[];if(!r.proxyAlert||this.runtimes.get(id)!==r)return;r.proxyAlert=null;this.log(id,'代理连接已恢复：页面经代理加载成功');this.emitSoon();}
- clearGridReveal(){if(this.gridRevealTimer){clearTimeout(this.gridRevealTimer);this.gridRevealTimer=null;}if(this.gridWarmTimer){clearTimeout(this.gridWarmTimer);this.gridWarmTimer=null;}}
+ clearGridReveal(){
+  clearTimeout(this.gridRevealTimer);
+  this.gridRevealTimer=null;
+  this.gridLastReveal=null;
+  clearTimeout(this.gridWarmTimer);
+  this.gridWarmTimer=null;
+ }
  clearViewportRestore(){if(this.viewportRestoreTimer){clearTimeout(this.viewportRestoreTimer);this.viewportRestoreTimer=null;}this.viewportRestoreQueue=[];}
  scheduleViewportRestoreQueue(){if(!this.viewportRestoreQueue?.length||this.viewportRestoreTimer)return;
   const run=()=>{this.viewportRestoreTimer=null;if(this.grid||this.disposing)return;while(this.viewportRestoreQueue.length){const id=this.viewportRestoreQueue.shift(),r=this.runtimes.get(id);if(!r||r.status!=='running'||!r.view||!r.viewportTiled)continue;const target=this.bounds||(this.lastPageSize?{x:0,y:0,...this.lastPageSize}:null);if(target){const shown=require('./viewport.cjs').presentedBounds(r.environment,target,r.remoteViewport);r.view.setBounds(shown);if(r.view.getVisible())this.fitViewport(r,shown);}else if(r.view.getVisible())this.fitViewport(r,{});break;}if(this.viewportRestoreQueue.length){this.viewportRestoreTimer=setTimeout(run,120);this.viewportRestoreTimer.unref?.();}};
@@ -135,18 +278,78 @@ class Controller {
   const activeIdx=visible.findIndex(it=>it.id===this.activeId);const activeItem=activeIdx>=0?visible.splice(activeIdx,1):[];
   return [...activeItem,...interleave(visible),...interleave(offscreen)];
  }
- scheduleGridReveal(grid,items){
+ scheduleGridReveal(grid,items,previous){
   if(!items.length)return;
   const baseStep=Math.max(30,Math.min(80,Math.floor(2400/Math.max(1,items.length))));
-  let idx=0,lastNode='';
-  const showItem=it=>{const r=this.runtimes.get(it.id);if(!r||r.status!=='running'||!r.view||r.view.webContents.isDestroyed())return;this.releaseCapture(r);if(it.needViewport)this.fitViewport(r,it.b,true);setPageVisible(r.view,true);r.gridApplied={...it.b,visible:true,zoom:false};lastNode=it.nodeKey;};
-  // 首格立即显现，避免切入宫格瞬间白屏；其余逐个错峰显现并拉大同节点间隔。
-  showItem(items[idx++]);
-  const next=()=>{this.gridRevealTimer=null;if(this.grid!==grid||this.disposing||idx>=items.length)return;const it=items[idx++];showItem(it);if(idx<items.length){const sameNode=!!lastNode&&items[idx].nodeKey===lastNode;this.gridRevealTimer=setTimeout(next,baseStep+(sameNode?160:0));this.gridRevealTimer.unref?.();}};
-  if(idx<items.length){const sameNode=!!lastNode&&items[idx].nodeKey===lastNode;this.gridRevealTimer=setTimeout(next,baseStep+(sameNode?160:0));this.gridRevealTimer.unref?.();}
+  this.gridLastReveal=previous;
+  let idx=0;
+  const next=()=>{
+   this.gridRevealTimer=null;
+   if(this.grid!==grid||this.disposing||idx>=items.length)return;
+   while(idx<items.length){
+    const it=items[idx],r=this.runtimes.get(it.id);
+    if(r?.status!=='running'||!r.view||r.view.webContents.isDestroyed()){idx++;continue;}
+    // A remeasurement can replace the queue just after the first page
+    // appeared. Carry the actual last reveal across that layout change.
+    const last=this.gridLastReveal,node=it.nodeKey;
+    if(last){
+     const delay=node||last.node?baseStep+(node&&node===last.node?160:0):16;
+     const remaining=Math.ceil(last.at+delay-performance.now());
+     if(remaining>0){
+      this.gridRevealTimer=setTimeout(next,remaining);
+      this.gridRevealTimer.unref?.();
+      return;
+     }
+    }
+    idx++;
+    this.releaseCapture(r);
+    if(it.needViewport)this.fitViewport(r,it.b,true);
+    setPageVisible(r.view,true);
+    r.gridApplied={...it.b,visible:true,zoom:false};
+    this.gridLastReveal={at:performance.now(),node};
+   }
+   this.gridLastReveal=null;
+  };
+  next();
  }
  // 宫格总览：控制界面报告每个格子的位置；实时模式保持真实网页层，缩略图模式才隐藏未选中的格子并使用缩略图。
- setGrid(grid){if(grid){this.extensions?.closeAnchoredPopup('context-change');this.clearViewportRestore();for(const r of this.runtimes.values())r.extensionSidePanel?.setVisible(false);}if(!grid){this.clearGridReveal();this.gridZoomOverlay?.hide();if(!this.grid)return;this.grid=null;this.clearViewportRestore();for(const [id,r]of this.runtimes){this.releaseCapture(r);r.gridThumbAt=0;r.gridApplied=null;r.gridBounds=null;if(!r.view)continue;if(r.gridZoomBg){r.view.setBackgroundColor('#ffffffff');r.gridZoomBg=false;}setPageVisible(r.view,false);if(r.gridParent){r.gridParent.removeChildView(r.view);this.window.contentView.addChildView(r.view);r.gridParent=null;}if(r.status==='running'){if(id===this.activeId)this.fitViewport(r,this.bounds||this.lastPageSize||{});else this.viewportRestoreQueue.push(id);}}if(this.gridClip){this.window.contentView.removeChildView(this.gridClip);this.gridClip=null;this.gridCanvas=null;this.gridLastMove=0;this.gridClipBounds=null;this.gridCanvasBounds=null;}this.scheduleViewportRestoreQueue();return;}
+ setGrid(grid){
+  gridThumbnails.cancelCapture(this.grid);
+  this.gridMotion?.finish(this.gridCanvasBounds);
+  if(!grid)this.gridMotion=null;
+  clearTimeout(this.gridSettleTimer);
+  this.gridSettleTimer=null;
+  if(!grid){
+   this.clearGridReveal();
+   this.gridZoomOverlay?.hide();
+   if(!this.grid)return;
+   this.grid=null;
+   this.clearViewportRestore();
+   const root=this.window.contentView;
+   for(const [id,r] of this.runtimes){
+    this.releaseCapture(r);
+    r.gridThumbAt=0;r.gridApplied=null;r.gridBounds=null;
+    if(!r.view)continue;
+    if(r.gridZoomBg){r.view.setBackgroundColor('#ffffffff');r.gridZoomBg=false;}
+    setPageVisible(r.view,false);
+    if(r.gridParent&&r.gridParent!==root)root.addChildView(r.view);
+    r.gridParent=null;
+    if(r.status==='running'){
+     if(id===this.activeId)this.fitViewport(r,this.bounds||this.lastPageSize||{});
+     else this.viewportRestoreQueue.push(id);
+    }
+   }
+   if(this.gridClip){
+    root.removeChildView(this.gridClip);
+    this.gridClip=null;this.gridCanvas=null;this.gridClipBounds=null;this.gridCanvasBounds=null;
+   }
+   this.scheduleViewportRestoreQueue();
+   this.lanAccess?.cast?.layoutChanged();
+   return;
+  }
+  this.extensions?.closeAnchoredPopup('context-change');
+  this.clearViewportRestore();
+  for(const r of this.runtimes.values())r.extensionSidePanel?.setVisible(false);
    const input=Array.isArray(grid.tiles)?grid.tiles:[];if(input.length>this.store.list().length)throw Error('宫格布局数量超过实际实例数');
    const tiles=new Map();for(const t of input){if(typeof t?.id!=='string'||!this.runtimes.has(t.id))continue;const b={x:Math.round(Number(t.x)),y:Math.round(Number(t.y)),width:Math.round(Number(t.width)),height:Math.round(Number(t.height))};if(!Object.values(b).every(Number.isFinite)||Math.abs(b.x)>100000||Math.abs(b.y)>100000||b.width<40||b.height<30||b.width>10000||b.height>10000)continue;tiles.set(t.id,{...b,live:t.live===true,zoom:t.zoom===true});}
   const bw=Math.round(Number(grid.base?.width)),bh=Math.round(Number(grid.base?.height));
@@ -154,40 +357,101 @@ class Controller {
   const valid=b&&Object.values(b).every(Number.isFinite)&&b.x>=0&&b.y>=0&&b.width>0&&b.height>0&&b.width<=10000&&b.height<=10000;
   const scroll=Math.round(Number(grid.scrollTop)),height=Math.round(Number(grid.scrollHeight));
   const zoomOverlay=grid.zoomOverlay&&typeof grid.zoomOverlay==='object'?{html:String(grid.zoomOverlay.html||''),attrs:grid.zoomOverlay.attrs&&typeof grid.zoomOverlay.attrs==='object'?grid.zoomOverlay.attrs:{},box:grid.zoomOverlay.box}:null;
-  this.grid={tiles,revision:Number.isSafeInteger(grid.revision)?grid.revision:null,coordinates:grid.coordinates==='content'?'content':'window',mode:grid.mode==='live'?'live':'saver',overlay:grid.overlay===true,zoomOverlay,base:bw>=320&&bh>=240&&bw<=10000&&bh<=10000?{width:bw,height:bh}:null,viewport:valid?b:null,scrollTop:Number.isFinite(scroll)?Math.max(0,Math.min(100000,scroll)):0,scrollHeight:Number.isFinite(height)?Math.max(1,Math.min(100000,height)):1};this.applyGrid();}
+  const saverFocus=grid.mode==='saver'&&!grid.overlay&&tiles.has(grid.saverFocus)?grid.saverFocus:null;
+  const offset=Number.isFinite(scroll)?Math.max(0,Math.min(100000,scroll)):0;
+  if(saverFocus&&valid&&grid.coordinates==='content'){
+   const focused=tiles.get(saverFocus);
+   focused.live=saverTileVisible(focused,b,offset);
+  }
+  this.grid={tiles,saverFocus,revision:Number.isSafeInteger(grid.revision)?grid.revision:null,coordinates:grid.coordinates==='content'?'content':'window',mode:grid.mode==='live'?'live':'saver',overlay:grid.overlay===true,zoomOverlay,base:bw>=320&&bh>=240&&bw<=10000&&bh<=10000?{width:bw,height:bh}:null,viewport:valid?b:null,scrollTop:offset,scrollHeight:Number.isFinite(height)?Math.max(1,Math.min(100000,height)):1};this.applyGrid();}
  // 高频滚动不解析列表、不遍历实例，只更新一个原生画布。过期布局的位置消息拒绝并要求重新同步。
- scrollGrid(message){if(!message||!this.grid||!this.grid.viewport||this.grid.mode!=='live'||this.grid.coordinates!=='content'||!this.gridCanvas||!Number.isSafeInteger(message.revision)||message.revision!==this.grid.revision)return false;
+ scrollGrid(message,immediate=false){if(!message||!this.grid||!this.grid.viewport||this.grid.overlay||this.grid.coordinates!=='content'||!this.gridCanvas||!Number.isSafeInteger(message.revision)||message.revision!==this.grid.revision)return false;
   const top=Number(message.scrollTop);if(!Number.isFinite(top)||top<0||top>100000)return false;
   const scrollTop=Math.min(Math.round(top),Math.max(0,this.grid.scrollHeight-this.grid.viewport.height));
-  if(scrollTop===this.grid.scrollTop)return true;
+  if(scrollTop===this.grid.scrollTop){
+   // A press and the renderer's end marker can both finish the same move.
+   if(immediate&&this.gridSettleTimer)this.settleGridScroll();
+   return true;
+  }
   this.grid.scrollTop=scrollTop;
   const bounds={...this.gridCanvasBounds,y:-scrollTop};
-  // Only translate the existing live surface. A long tween can be preempted
-  // indefinitely by a fast scrollbar, so bound the time without a native commit.
-  if(process.platform==='win32'){
-   const now=performance.now(),actual=this.gridCanvas.getBounds().y;
-   if(actual!==this.gridLastY||!this.gridLastMove){
-    this.gridLastY=actual;this.gridLastMove=now;
+  if(this.grid.mode==='saver'){
+   gridThumbnails.onScroll(this.grid);
+   // Only the focused tile can change visibility on a position-only update.
+   // A fresh layout is still required for zoom, overlays and focus changes.
+   const {saverFocus,tiles,viewport}=this.grid;
+   const tile=tiles.get(saverFocus);
+   const runtime=tile&&this.runtimes.get(saverFocus);
+   const visible=tile&&saverTileVisible(tile,viewport,scrollTop);
+   const changing=runtime?.status==='running'&&runtime.view&&!runtime.view.webContents.isDestroyed()&&
+     runtime.gridParent===this.gridCanvas&&runtime.gridApplied&&tile.live!==visible;
+   // Keep an outgoing page out of the way before moving. Only expose a
+   // returning page once both its parent and its own bounds are current.
+   if(changing&&!visible){
+    this.holdCapture(runtime);
+    setPageVisible(runtime.view,false);
    }
-   const snap=now-this.gridLastMove>40;
-   this.gridCanvas.setBounds(bounds,{animate:{duration:snap?0:8,easing:'ease-out'}});
-   if(snap)this.gridLastMove=0;
-  }else this.gridCanvas.setBounds(bounds);
+   this.gridCanvas.setBounds(bounds);
+   this.gridCanvasBounds=bounds;
+   if(changing&&visible){
+    const {x,y,width,height}=tile;
+    const b={x,y,width,height};
+    if(runtime.gridBounds?.x!==x||runtime.gridBounds?.y!==y){
+     runtime.view.setBounds(b);runtime.gridBounds=b;
+    }
+    if(!runtime.viewportTiled)this.fitViewport(runtime,b,true);
+    this.releaseCapture(runtime);
+    setPageVisible(runtime.view,true);
+   }
+   if(changing)runtime.gridApplied.visible=tile.live=visible;
+   return true;
+  }
+  if(process.platform==='win32'&&!immediate){
+   this.gridMotion??=new GridMotion(this.gridClip,this.gridCanvas,new View(),(drag,top)=>{
+    if(this.disposing||this.window.isDestroyed()||this.window.webContents.isDestroyed())return;
+    this.window.webContents.send('core:grid-position',{revision:this.grid.revision,drag,top});
+   });
+   this.gridMotion.move(this.gridCanvasBounds,bounds,message.drag);
+  }else if(!this.gridMotion?.active)this.gridCanvas.setBounds(bounds);
   this.gridCanvasBounds=bounds;
+  if(process.platform==='win32'){
+   clearTimeout(this.gridSettleTimer);
+   if(immediate)this.settleGridScroll();
+   else{
+    // The renderer normally ends a gesture after 32 ms. This is a fallback
+    // for missing end markers, not a second interval during a long drag.
+    this.gridSettleTimer=setTimeout(()=>this.settleGridScroll(),160);
+    this.gridSettleTimer.unref();
+   }
+  }
   return true;}
+ settleGridScroll(){
+  clearTimeout(this.gridSettleTimer);
+  this.gridSettleTimer=null;
+  const canvas=this.gridCanvas,bounds=this.gridCanvasBounds;
+  this.gridMotion?.finish(bounds);
+  if(!this.disposing&&this.grid?.mode==='live'&&canvas&&bounds){
+   // Changing the parent marks NativeViewHost children for a deferred layout.
+   // Reapplying unchanged bounds lays out only pending work before hit testing.
+   canvas.setBounds(bounds);
+  }
+ }
  gridBase(){return this.grid?.base||this.lastPageSize||{width:1280,height:800};}
  screenSize(){try{const {screen}=require('electron');return screen.getDisplayMatching(this.window.getBounds()).size;}catch{return {};}}
  syncGridCanvas(){const {viewport,scrollTop,scrollHeight}=this.grid;
+  if(this.gridMotion?.active)this.settleGridScroll();
   if(viewport){if(!this.gridClip){this.gridClip=new View();this.gridClip.setBorderRadius(0);this.gridCanvas=new View();this.gridClip.addChildView(this.gridCanvas);this.window.contentView.addChildView(this.gridClip);}
    const canvas={x:0,y:-scrollTop,width:viewport.width,height:Math.max(viewport.height,scrollHeight)};
    if(JSON.stringify(viewport)!==JSON.stringify(this.gridClipBounds)){this.gridClip.setBounds(viewport);this.gridClipBounds=viewport;}
    if(JSON.stringify(canvas)!==JSON.stringify(this.gridCanvasBounds)){
-    // End any pending translation before a resize changes the layer's dimensions.
-    if(this.gridLastMove)this.gridCanvas.setBounds(this.gridCanvasBounds,{animate:{duration:0}});
-    this.gridLastMove=0;
     this.gridCanvas.setBounds(canvas);this.gridCanvasBounds=canvas;
    }}}
- applyGrid(){if(!this.grid)return;this.clearGridReveal();this.syncGridCanvas();const grid=this.grid,{viewport,scrollTop}=grid;
+ applyGrid(){
+  if(!this.grid)return;
+  const lastReveal=this.gridLastReveal;
+  this.clearGridReveal();
+  this.syncGridCanvas();
+  const grid=this.grid,{viewport,scrollTop}=grid;
   // 实时宫格放大时：用原生半透明遮罩覆盖背景宫格，背景实例保持可见（零 visibilitychange），仅把放大实例提到最顶层并设透明底以避免同窗遮挡检测。
   const liveZoom=grid.mode==='live'&&!!viewport&&[...grid.tiles.values()].some(t=>t.zoom&&t.live);
   const overlayRaised=liveZoom&&grid.zoomOverlay?!!this.gridZoomOverlay?.show(viewport,grid.zoomOverlay):(this.gridZoomOverlay?.hide(),false);
@@ -195,7 +459,9 @@ class Controller {
   for(const [id,r]of this.runtimes){if(!r.view)continue;const t=grid.tiles.get(id);if(!t||r.status!=='running'){if(r.gridZoomBg){r.view.setBackgroundColor('#ffffffff');r.gridZoomBg=false;}if(r.gridApplied?.visible)setPageVisible(r.view,false);r.gridApplied=null;this.releaseCapture(r);continue;}
   const live=t.live,zoom=t.zoom===true,zoomedLive=liveZoom&&zoom&&live;
   const parent=zoomedLive?this.window.contentView:(viewport?this.gridCanvas:this.window.contentView);const parentChanged=r.gridParent!==parent;
-  if(parentChanged){(r.gridParent||this.window.contentView).removeChildView(r.view);parent.addChildView(r.view);r.gridParent=parent;}else if(zoomedLive&&overlayRaised){parent.addChildView(r.view);}
+  // addChildView transfers a child within this window in one step. Removing
+  // first would detach each native host from the widget and rebuild it.
+  if(parentChanged){parent.addChildView(r.view);r.gridParent=parent;}else if(zoomedLive&&overlayRaised){parent.addChildView(r.view);}
   if(zoomedLive&&!r.gridZoomBg){r.view.setBackgroundColor('#00000000');r.gridZoomBg=true;}else if(!zoomedLive&&r.gridZoomBg){r.view.setBackgroundColor('#ffffffff');r.gridZoomBg=false;}
 
   const b={x:t.x,y:t.y,width:t.width,height:t.height},local=zoomedLive?{...b,x:grid.coordinates==='content'?t.x+viewport.x:t.x,y:grid.coordinates==='content'?t.y+viewport.y-scrollTop:t.y}:(grid.coordinates==='content'?b:viewport?{...b,x:t.x-viewport.x,y:t.y-viewport.y+scrollTop}:b);
@@ -204,15 +470,15 @@ class Controller {
   const shown=zoom?require('./viewport.cjs').presentedBounds(r.environment,local):local;
   // 滚动只移动整个画布；网页的尺寸和相对位置保持稳定，裁剪交给原生父容器。
   if(parentChanged||zoomChanged||(live?(positionChanged||sizeChanged):sizeChanged)){r.view.setBounds(shown);r.gridBounds=local;}
-  const needViewport=sizeChanged||zoomChanged||(live&&(zoom?!!r.viewportTiled:!r.viewportTiled));
+  const needViewport=prev?.viewportPending||sizeChanged||zoomChanged||(live&&(zoom?!!r.viewportTiled:!r.viewportTiled));
   if(live&&!zoom&&grid.mode==='live'&&!r.view.getVisible()){
    revealCandidates.push({id,b,local,needViewport,nodeKey:this.gridNodeKey(id)});
-   r.gridApplied={...b,visible:false,zoom:false};continue;
+   r.gridApplied={...b,visible:false,zoom:false,viewportPending:needViewport};continue;
   }
   if(needViewport)this.fitViewport(r,zoom?shown:b,!zoom);
   if(live){this.releaseCapture(r);if(visibilityChanged)setPageVisible(r.view,true);}else{this.holdCapture(r);if(visibilityChanged||parentChanged){setPageVisible(r.view,false);}}r.gridApplied={...b,visible:live,zoom};}
-  if(revealCandidates.length>=2){this.scheduleGridReveal(grid,this.orderGridReveal(revealCandidates,viewport,scrollTop));}
-  else if(revealCandidates.length===1){const it=revealCandidates[0],r=this.runtimes.get(it.id);if(r?.view){this.releaseCapture(r);if(it.needViewport)this.fitViewport(r,it.b,true);setPageVisible(r.view,true);r.gridApplied={...it.b,visible:true,zoom:false};}}
+  if(revealCandidates.length)this.scheduleGridReveal(grid,this.orderGridReveal(revealCandidates,viewport,scrollTop),lastReveal);
+  this.lanAccess?.cast?.layoutChanged();
   if(grid.mode==='live'&&!liveZoom&&this.gridZoomOverlay){this.gridWarmTimer=setTimeout(()=>{this.gridWarmTimer=null;if(this.grid===grid&&!this.disposing)this.gridZoomOverlay?.warm();},250);this.gridWarmTimer.unref?.();}}
  // 隐藏的格子仍可截图（capturePage 的 stayHidden 不会让页面变成“可见”）；这里只标记哪些格子需要缩略图。
  holdCapture(r){r.gridCapture=true;}
@@ -220,8 +486,8 @@ class Controller {
  // 缩略图：缩小渲染的网页只画在左上角（格子大小 × DPR），截图后按这个大小裁掉空白再缩放。从未显示过的网页没有绘制表面，
  // 在无弹窗、无放大、未滚动时于本格原位短暂显示到首帧再按布局隐藏（见 grid-thumbnails.cjs）。
  // 仅缩略图模式轮询；隐藏的格子每次截图，选中的实时格每 10 秒保留一张备用。
- async gridThumbs(){if(!this.grid)return {};if(this.gridThumbWork)return this.gridThumbWork;const grid=this.grid;this.gridThumbWork=require('./grid-thumbnails.cjs').capture(this,grid).finally(()=>{this.gridThumbWork=null;});return this.gridThumbWork;}
- destroyView(r){this.releaseCapture(r);this.extensions.unload(r);for(const w of r.popups||[])if(!w.isDestroyed())w.destroy();r.popups?.clear();this.removeDevToolsView(r,true);require('./browser-tabs.cjs').stopPages(this,r);}
+ async gridThumbs(){if(!this.grid||this.grid.mode==='live')return {};if(this.gridThumbWork)return this.gridThumbWork;const grid=this.grid;this.gridThumbWork=gridThumbnails.capture(this,grid).finally(()=>{this.gridThumbWork=null;});return this.gridThumbWork;}
+ destroyView(r){delete r.volumePreview;this.releaseCapture(r);this.extensions.unload(r);for(const w of r.popups||[])if(!w.isDestroyed())w.destroy();r.popups?.clear();this.removeDevToolsView(r,true);require('./browser-tabs.cjs').stopPages(this,r);}
  async stop(id,{proxyModeTransition=false,expectedGroupId}={}){if(this.proxyModeSwitching&&!proxyModeTransition&&!this.disposing)throw Error(require('./proxy-mode.cjs').busyMessage);return this.queue(id,()=>{this.requireInstanceGroup(id,expectedGroupId);return this.stopInner(id);});}
  async stopInner(id){const r=this.runtimes.get(id);if(!r)return;this.destroyView(r);try{await r.core?.stop();if(r.loadedExtensions?.size)throw Error('扩展尚未卸载，请重试停止；实例配置未修改');for(const wc of r.closingViews||[r.closingView])if(wc&&!wc.isDestroyed())await new Promise((resolve,reject)=>{const done=()=>{clearTimeout(timer);resolve();};const timer=setTimeout(()=>{wc.removeListener('destroyed',done);reject(Error('浏览视图尚未关闭，请重试停止；数据未删除'));},5000);wc.once('destroyed',done);});r.closingView=null;r.closingViews=[];this.networkCaptures.get(r.session)?.();this.networkCaptures.delete(r.session);r.status='stopped';r.error='';this.log(id,'实例已停止，登录存储与配置保留');}catch(e){r.status='error';r.error=e.message;this.emit();throw e;}}
  newTab(id,options){this.extensions?.closeAnchoredPopup('context-change');return this.queue(id,()=>require('./browser-tabs.cjs').create(this,id,options));}
@@ -261,6 +527,9 @@ class Controller {
   if(cleanupErrors.length)throw Error('实例配置已删除，但部分数据尚未清理；请重启应用重试并查看系统日志');
  }
  async importSubscription(id,url,refresh=false){return this.queue(id,async()=>{this.store.get(id);if(this.disposing)throw Error('应用正在退出');const target=refresh?this.store.source(id).subscription?.url:url;if(!target)throw Error('此实例尚未保存订阅链接');const traceId=this.networkTrace.begin({operation:'instance-subscription',instanceId:id,kind:refresh?'update':'add',route:'system'});let stage='download';try{const downloaded=await downloadSubscription(target,{onStage:value=>this.networkTrace.record(traceId,value)});stage='parse';this.networkTrace.record(traceId,{stage});const nodes=parseNodes(downloaded.text);stage='persist';if(this.disposing)throw Error('应用正在退出，未更改订阅');await this.stopInner(id);this.store.saveNodes(id,nodes,{url:downloaded.url,updatedAt:new Date().toISOString()});this.log(id,`订阅${refresh?'更新':'导入'}成功：${nodes.length} 个节点；网络模式保持不变，请选择节点后保存并启动`);this.networkTrace.record(traceId,{stage:'persisted',nodeCount:nodes.length});this.networkTrace.finish(traceId,{result:'success',nodeCount:nodes.length});return {count:nodes.length};}catch(error){this.networkTrace.record(traceId,{stage:stage+'-error',...(stage==='parse'?{code:'PARSE_FAILED',reason:'节点配置解析或校验失败；未采集订阅原文'}:require('./network-trace.cjs').errorFields(error))});this.networkTrace.finish(traceId,{result:'failed'});throw error;}});}
- async closeAll(){this.clearGridReveal();this.clearViewportRestore();this.aiAgent?.stopAll?this.aiAgent.stopAll():this.aiAgent?.stop();await this.aiAgent?.workPromise;await this.transfer.exportTask?.catch(()=>{});this.workspace.log('application','正在退出，回收实例与检测内核');this.disposing=true;await this.freeNodes.close();await this.queues.get('instance-create')?.catch(()=>{});this.transfer.dispose();await this.queues.get('instance-delete')?.catch(()=>{});await this.queues.get('global-library')?.catch(()=>{});await this.queues.get('node-network')?.catch(()=>{});clearTimeout(this.nodePortTimer);this.nodePortAbort?.abort();await this.queues.get('node-ports')?.catch(()=>{});await this.queues.get('extensions')?.catch(()=>{});await this.diagnostics.close();const ids=this.store.list().map(x=>x.id);const outcomes=await Promise.allSettled(ids.map(id=>this.stop(id)));const failures=outcomes.filter(x=>x.status==='rejected');try{await this.proxyPool.close();}catch(reason){failures.push({reason});}try{this.workspace.flush?.();this.diagnostics.history?.flush();this.networkTrace.flush();this.diagnosticOutput.flush();}catch{}if(failures.length){this.disposing=false;throw Error('存在尚未停止的代理进程，请重试退出');}for(const dispose of this.networkCaptures.values())dispose();this.networkCaptures.clear();volumeOwners.delete(this);require('./tile-input.cjs').releaseOwner(this);this.controlState.dispose();this.disposeBackgroundRendering?.();clearTimeout(this.emitTimer);this.emitTimer=null;this.diagnosticOutput.close();this.window.webContents.removeListener?.('console-message',this.controlConsole);}
+ async closeAll(){this.clearGridReveal();this.clearViewportRestore();this.aiAgent?.stopAll?this.aiAgent.stopAll():this.aiAgent?.stop();await this.aiAgent?.workPromise;await this.transfer.exportTask?.catch(()=>{});this.workspace.log('application','正在退出，回收实例与检测内核');this.disposing=true;
+  gridThumbnails.cancelCapture(this.grid);
+  if(this.gridSettleTimer||this.gridMotion?.active)this.settleGridScroll();
+  await this.freeNodes.close();await this.queues.get('instance-create')?.catch(()=>{});this.transfer.dispose();await this.queues.get('instance-delete')?.catch(()=>{});await this.queues.get('global-library')?.catch(()=>{});await this.queues.get('node-network')?.catch(()=>{});clearTimeout(this.nodePortTimer);this.nodePortAbort?.abort();await this.queues.get('node-ports')?.catch(()=>{});await this.queues.get('extensions')?.catch(()=>{});await this.diagnostics.close();const ids=this.store.list().map(x=>x.id);const outcomes=await Promise.allSettled(ids.map(id=>this.stop(id)));const failures=outcomes.filter(x=>x.status==='rejected');try{await this.proxyPool.close();}catch(reason){failures.push({reason});}try{this.workspace.flush?.();this.diagnostics.history?.flush();this.networkTrace.flush();this.diagnosticOutput.flush();}catch{}if(failures.length){this.disposing=false;throw Error('存在尚未停止的代理进程，请重试退出');}for(const dispose of this.networkCaptures.values())dispose();this.networkCaptures.clear();volumeOwners.delete(this);require('./tile-input.cjs').releaseOwner(this);this.controlState.dispose();this.disposeBackgroundRendering?.();clearTimeout(this.emitTimer);this.emitTimer=null;this.diagnosticOutput.close();this.window.webContents.removeListener?.('console-message',this.controlConsole);}
 }
 module.exports={Controller};

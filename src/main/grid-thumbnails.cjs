@@ -1,4 +1,5 @@
 'use strict';
+const {setPageVisible}=require('./background-rendering.cjs');
 // Bound full-resolution captures as well as JPEG encoding; discard results after
 // leaving/replacing the grid or stopping/replacing the instance's WebContents.
 // A page that has never been shown has no compositor surface: capturePage then
@@ -8,27 +9,79 @@
 // Never while a dialog, menu, zoom or scroll could be covered by the native view.
 const PRIME_WAIT=1500,PRIME_RETRY=10000;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function primeAllowed(grid,t){
- const v=grid.viewport;if(grid.mode!=='saver'||grid.overlay||!v||grid.coordinates!=='content'||!t||t.live)return false;
+// A scroll or minimize can end before an outstanding capturePage resolves.
+// Invalidate its entire batch, including the tiles still waiting for a worker.
+function cancelCapture(grid){
+ if(grid?.mode!=='saver')return;
+ grid.captureEpoch=(grid.captureEpoch||0)+1;
+ if(grid.primes)for(const cancel of grid.primes)cancel();
+}
+function onScroll(grid){
+ grid.captureAfter=performance.now()+120;
+ cancelCapture(grid);
+}
+function inViewport(grid,t){
+ const v=grid.viewport;
+ // Legacy window-relative layouts have no reliable clipping information.
+ if(!v||grid.coordinates!=='content')return true;
  const top=t.y-grid.scrollTop;return t.x<v.width&&t.x+t.width>0&&top<v.height&&top+t.height>0;
+}
+function primeAllowed(grid,t){
+ return grid.mode==='saver'&&!grid.overlay&&!(grid.captureAfter>performance.now())&&!!grid.viewport&&
+  grid.coordinates==='content'&&!!t&&!t.live&&inViewport(grid,t);
 }
 async function prime(controller,grid,id,r,wc,valid){
  if(r.gridPrimed===wc||r.gridPrimeAt&&Date.now()-r.gridPrimeAt<PRIME_RETRY||!primeAllowed(grid,grid.tiles.get(id)))return null;
- const view=r.view;r.gridPrimeAt=Date.now();let image=null;
+ const view=r.view;r.gridPrimeAt=Date.now();let image=null,canceled=false;
+ const restore=()=>{
+  if(!wc.isDestroyed()&&controller.runtimes.get(id)===r&&r.view===view)setPageVisible(view,r.gridApplied?.visible===true);
+ };
+ const cancel=()=>{
+  grid.primes.delete(cancel);
+  canceled=true;
+  r.gridPrimeAt=0;
+  restore();
+ };
+ (grid.primes??=new Set()).add(cancel);
  try{
-  view.setVisible(true);
-  for(const end=Date.now()+PRIME_WAIT;valid()&&Date.now()<end;){const shot=await wc.capturePage(undefined,{stayHidden:true});if(!shot.isEmpty()){image=shot;break;}await sleep(30);}
+  // Hidden tiles can have an old position after a filter or reorder.
+  const {x,y,width,height}=grid.tiles.get(id);
+  if(r.gridBounds&&(r.gridBounds.x!==x||r.gridBounds.y!==y)){
+   view.setBounds({x,y,width,height});
+   r.gridBounds={x,y,width,height};
+  }
+  setPageVisible(view,true);
+  for(const end=Date.now()+PRIME_WAIT;!canceled&&valid()&&Date.now()<end;){
+   const shot=await wc.capturePage(undefined,{stayHidden:true});
+   if(canceled||!valid())break;
+   if(!shot.isEmpty()){image=shot;break;}
+   await sleep(30);
+  }
  }finally{
-  // The layout may have changed meanwhile. After leaving the grid, setGrid(null)
-  // and the browser layout already own visibility, so leave it untouched.
-  if(controller.grid&&!wc.isDestroyed())view.setVisible(controller.runtimes.get(id)===r&&r.view===view&&r.gridApplied?.visible===true);
+  grid.primes.delete(cancel);
+  if(!canceled&&controller.grid===grid)restore();
  }
  if(image)r.gridPrimed=wc;return image;
 }
 async function capture(controller,grid){
+ const win=controller.window;
+ const epoch=grid.captureEpoch;
+ const current=()=>controller.grid===grid&&grid.captureEpoch===epoch&&!controller.disposing;
+ const visible=()=>!win||(!win.isDestroyed()&&!win.isMinimized()&&win.isVisible());
+ if(!current()||!visible())return {};
+ // The renderer may already be idle when a busy main thread applies the
+ // final position. Keep this one request until that position is quiet.
+ // A new scroll, minimize or layout change invalidates it, not a retry loop.
+ while(grid.captureAfter>performance.now()){
+  await sleep(Math.ceil(grid.captureAfter-performance.now()));
+  if(!current()||!visible())return {};
+ }
  let sf=1;try{sf=require('electron').screen.getDisplayMatching(controller.window.getBounds()).scaleFactor||1;}catch{}
- const out={},vp=require('./viewport.cjs'),screen=controller.screenSize(),base=controller.gridBase(),tiles=[...grid.tiles];let next=0;
- const current=()=>controller.grid===grid;
+ const out={},vp=require('./viewport.cjs'),screen=controller.screenSize(),base=controller.gridBase();
+ // Do not request or encode a bitmap for an offscreen cell. This only
+ // filters preview work. Page timers, rendering and visibility are untouched.
+ const tiles=[...grid.tiles].filter(([,tile])=>inViewport(grid,tile));
+ let next=0;
  async function worker(){while(current()&&next<tiles.length){const [id,t]=tiles[next++],r=controller.runtimes.get(id),wc=r?.view?.webContents;
   const valid=()=>current()&&controller.runtimes.get(id)===r&&r?.status==='running'&&r.view?.webContents===wc&&!wc.isDestroyed()&&grid.tiles.has(id);
   if(!wc||!valid()||(!r.gridCapture&&r.gridThumbAt&&Date.now()-r.gridThumbAt<10000))continue;
@@ -40,4 +93,4 @@ async function capture(controller,grid){
  }}
  await Promise.all([worker(),worker()]);return current()?out:{};
 }
-module.exports={capture,primeAllowed};
+module.exports={capture,primeAllowed,cancelCapture,onScroll};

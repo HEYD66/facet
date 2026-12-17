@@ -71,6 +71,7 @@ app.whenReady().then(async()=>{let error;try{
   const expected=JSON.parse(fs.readFileSync(path.join(root,'expected.json')));assert.equal(id,expected.id);await c.start(id);const r=c.runtimes.get(id);assert.deepEqual([...r.tabs.keys()],expected.items);assert.equal(r.activeTabId,expected.activeId);assert.equal([...r.tabs.values()].filter(t=>t.view).length,2);await wait(()=>r.view.webContents.getTitle()==='标签 /persist-two','restored active page');assert((await r.view.webContents.executeJavaScript('document.cookie')).includes('facetTabs=shared'));assert.equal(await r.view.webContents.executeJavaScript("localStorage.getItem('tabs')"),'shared');assert.equal((await api.targets()).filter(t=>t.instanceId===id).length,2);
   const background=r.tabs.get(expected.items[0]).view.webContents;
   await wait(()=>background.getTitle().endsWith('/persist-one')&&!background.isLoading(),'restored background page');
+  assert(await background.executeJavaScript('innerWidth>0&&innerHeight>0'),'unselected restored document has a usable viewport before the first switch');
   for(const t of r.tabs.values())assert.equal(t.view.webContents.getBackgroundThrottling(),false);
   assert.equal(r.activeTabId,expected.activeId);
   const origin=await background.executeJavaScript('performance.timeOrigin');
